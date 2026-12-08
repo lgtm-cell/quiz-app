@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import QRCode from 'qrcode'
 import { db } from '@/db'
 import { buildBankZip, buildRecordsCsv, downloadBlob, timestamp } from '@/utils/export'
 import {
@@ -12,8 +14,11 @@ import {
   normalizeCode,
   pullFromCloud,
   pushToCloud,
+  saveCode,
   syncConfigured,
 } from '@/utils/sync'
+
+const route = useRoute()
 
 const loading = ref(true)
 const busy = ref<'' | 'zip' | 'csv'>('')
@@ -24,7 +29,18 @@ const counts = ref({ questions: 0, images: 0, records: 0 })
 const canExportBank = computed(() => counts.value.questions > 0)
 const canExportCsv = computed(() => counts.value.records > 0)
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  const fromQuery = route.query.code
+  if (typeof fromQuery === 'string' && fromQuery) {
+    const code = normalizeCode(fromQuery)
+    if (isValidCode(code)) {
+      syncCode.value = code
+      saveCode(code)
+      ElMessage.success('已从二维码填入同步码')
+    }
+  }
+})
 
 async function load() {
   loading.value = true
@@ -84,6 +100,8 @@ async function exportCsv() {
 const syncCode = ref(loadSavedCode())
 const lastSync = ref(loadLastSync())
 const syncing = ref<'' | 'up' | 'down'>('')
+const qrDialog = ref(false)
+const qrDataUrl = ref('')
 
 const lastSyncText = computed(() => {
   if (!lastSync.value) return ''
@@ -106,6 +124,21 @@ async function copyCode() {
     ElMessage.success('同步码已复制')
   } catch {
     ElMessage.info('复制失败，请手动记下：' + code)
+  }
+}
+
+async function showQr() {
+  const code = normalizeCode(syncCode.value)
+  if (!isValidCode(code)) {
+    ElMessage.warning('请先输入或生成一个同步码')
+    return
+  }
+  const url = `${location.origin}${location.pathname}#/backup?code=${encodeURIComponent(code)}`
+  try {
+    qrDataUrl.value = await QRCode.toDataURL(url, { width: 320, margin: 1, errorCorrectionLevel: 'M' })
+    qrDialog.value = true
+  } catch (e) {
+    ElMessage.error('二维码生成失败：' + (e instanceof Error ? e.message : String(e)))
   }
 }
 
@@ -273,6 +306,7 @@ async function pullFromCloudAction() {
                 @blur="syncCode = normalizeCode(syncCode)"
               />
               <el-button text type="primary" :disabled="!syncCode" @click="copyCode">复制</el-button>
+              <el-button text :disabled="!syncCode" @click="showQr">二维码</el-button>
               <el-button text @click="newCode">生成新码</el-button>
             </div>
 
@@ -308,6 +342,14 @@ async function pullFromCloudAction() {
         />
       </template>
     </el-card>
+
+    <el-dialog v-model="qrDialog" title="扫码同步" width="min(360px, 90vw)" class="qr-dialog">
+      <div class="qr-box">
+        <img v-if="qrDataUrl" :src="qrDataUrl" alt="同步码二维码" class="qr-img" />
+        <div class="qr-code">{{ syncCode }}</div>
+        <div class="qr-tip">用手机相机扫一下，会自动打开本页并填好同步码，再点「从云端下载」即可</div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -448,5 +490,41 @@ h2 {
     flex: 1;
     margin: 0;
   }
+}
+
+/* 同步码二维码 */
+.qr-dialog :deep(.el-dialog__body) {
+  padding-top: 6px;
+}
+
+.qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 8px;
+}
+
+.qr-img {
+  width: 240px;
+  height: 240px;
+  max-width: 100%;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.qr-code {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: #303133;
+}
+
+.qr-tip {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #909399;
+  text-align: center;
 }
 </style>
