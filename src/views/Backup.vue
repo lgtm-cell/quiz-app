@@ -1,8 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { db } from '@/db'
 import { buildBankZip, buildRecordsCsv, downloadBlob, timestamp } from '@/utils/export'
+import {
+  generateCode,
+  isValidCode,
+  loadLastSync,
+  loadSavedCode,
+  localCounts,
+  normalizeCode,
+  pullFromCloud,
+  pushToCloud,
+  syncConfigured,
+} from '@/utils/sync'
 
 const loading = ref(true)
 const busy = ref<'' | 'zip' | 'csv'>('')
@@ -67,13 +78,131 @@ async function exportCsv() {
     busy.value = ''
   }
 }
+
+/* ---------------- 多设备同步 ---------------- */
+
+const syncCode = ref(loadSavedCode())
+const lastSync = ref(loadLastSync())
+const syncing = ref<'' | 'up' | 'down'>('')
+
+const lastSyncText = computed(() => {
+  if (!lastSync.value) return ''
+  const d = new Date(lastSync.value)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN', { hour12: false })
+})
+
+function newCode() {
+  syncCode.value = generateCode()
+}
+
+async function copyCode() {
+  const code = normalizeCode(syncCode.value)
+  if (!isValidCode(code)) {
+    ElMessage.warning('同步码格式不对，应为 ABCD-2345 这种 8 位')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(code)
+    ElMessage.success('同步码已复制')
+  } catch {
+    ElMessage.info('复制失败，请手动记下：' + code)
+  }
+}
+
+async function pushToCloudAction() {
+  const code = normalizeCode(syncCode.value)
+  syncCode.value = code
+  if (!isValidCode(code)) {
+    ElMessage.warning('请先输入或生成一个同步码')
+    return
+  }
+
+  const local = await localCounts()
+  if (!local.questions) {
+    ElMessage.warning('本机还没有题目，先导入题库')
+    return
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      `将把本机 ${local.questions} 题、${local.images} 张图、${local.records} 条记录整份上传，覆盖同步码 ${code} 原来的数据。`,
+      '上传到云端',
+      { type: 'warning', confirmButtonText: '上传', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  syncing.value = 'up'
+  try {
+    const done = await pushToCloud(code)
+    lastSync.value = loadLastSync()
+    ElMessage.success(`已上传：${done.questions} 题、${done.images} 张图、${done.records} 条记录`)
+  } catch (e) {
+    console.error('[sync] 上传失败', e)
+    ElMessage.error('上传失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    syncing.value = ''
+  }
+}
+
+async function pullFromCloudAction() {
+  const code = normalizeCode(syncCode.value)
+  syncCode.value = code
+  if (!isValidCode(code)) {
+    ElMessage.warning('请先输入或生成一个同步码')
+    return
+  }
+
+  const local = await localCounts()
+  try {
+    await ElMessageBox.confirm(
+      `将下载同步码 ${code} 的云端数据，覆盖本机现有的 ${local.questions} 题、${local.images} 张图、${local.records} 条记录。`,
+      '从云端下载',
+      { type: 'warning', confirmButtonText: '下载并覆盖', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  syncing.value = 'down'
+  try {
+    const done = await pullFromCloud(code)
+    await load()
+    lastSync.value = loadLastSync()
+    ElMessage.success(`已下载：${done.questions} 题、${done.images} 张图、${done.records} 条记录`)
+  } catch (e) {
+    console.error('[sync] 下载失败', e)
+    ElMessage.error('下载失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    syncing.value = ''
+  }
+}
 </script>
 
 <template>
   <div class="page">
     <el-card shadow="never">
       <template #header>
-        <h2>导出与备份</h2>
+        <div class="title-row">
+          <svg
+            class="title-icon"
+            viewBox="0 0 24 24"
+            width="17"
+            height="17"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v11" />
+            <path d="m7 10 5 5 5-5" />
+            <path d="M5 21h14" />
+          </svg>
+          <h2>导出与备份</h2>
+        </div>
       </template>
 
       <el-skeleton v-if="loading" :rows="3" animated />
@@ -90,8 +219,7 @@ async function exportCsv() {
             <div>
               <div class="title">题库备份（ZIP）</div>
               <div class="desc">
-                重新打包为 <code>我的题库/题目.xlsx</code> + <code>我的题库/images/*.png</code>，
-                表头、列顺序、文件名与你最初上传的包保持一致，可以直接再导入。
+                导出格式与你最初上传的 ZIP 包完全一致，包含 Excel 题库和所有图片，可用于数据备份或换设备导入。
               </div>
             </div>
             <el-button type="primary" :disabled="!canExportBank" :loading="busy === 'zip'" @click="exportBank">
@@ -118,6 +246,58 @@ async function exportCsv() {
           </div>
         </div>
 
+        <el-divider />
+
+        <div class="block">
+          <div class="block-head">
+            <div>
+              <div class="title">多设备同步</div>
+              <div class="desc">
+                生成一个同步码，在另一台设备的「备份」页输入同一个码，就能把题库、图片和答题记录同步过去。
+                每次同步都是整份覆盖，后上传的会盖掉之前的。
+              </div>
+            </div>
+          </div>
+
+          <div v-if="!syncConfigured" class="sync-off">
+            同步服务尚未配置（需要在构建时填入 Supabase 的地址与 anon key）。
+          </div>
+
+          <div v-else class="sync-box">
+            <div class="sync-row">
+              <el-input
+                v-model="syncCode"
+                class="sync-input"
+                maxlength="9"
+                placeholder="同步码，如 ABCD-2345"
+                @blur="syncCode = normalizeCode(syncCode)"
+              />
+              <el-button text type="primary" :disabled="!syncCode" @click="copyCode">复制</el-button>
+              <el-button text @click="newCode">生成新码</el-button>
+            </div>
+
+            <div class="sync-actions">
+              <el-button
+                type="primary"
+                :loading="syncing === 'up'"
+                :disabled="!!syncing"
+                @click="pushToCloudAction"
+              >
+                上传到云端
+              </el-button>
+              <el-button :loading="syncing === 'down'" :disabled="!!syncing" @click="pullFromCloudAction">
+                从云端下载
+              </el-button>
+            </div>
+
+            <div class="sync-hint">
+              <span v-if="lastSyncText">最近一次同步：{{ lastSyncText }}</span>
+              <span v-else>还没有同步过</span>
+              <span class="sync-warn">换设备时：先在旧设备「上传」，再到新设备「下载」</span>
+            </div>
+          </div>
+        </div>
+
         <el-alert
           class="tip"
           type="info"
@@ -135,6 +315,16 @@ async function exportCsv() {
 h2 {
   margin: 0;
   font-size: 18px;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-icon {
+  color: #409eff;
 }
 
 .counts {
@@ -198,5 +388,65 @@ h2 {
 
 .tip {
   margin-top: 18px;
+}
+
+/* 多设备同步 */
+.sync-off {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #e6a23c;
+}
+
+.sync-box {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sync-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sync-input {
+  max-width: 220px;
+}
+
+.sync-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.sync-warn {
+  color: #c0c4cc;
+}
+
+@media (max-width: 768px) {
+  .sync-input {
+    max-width: none;
+    width: 100%;
+  }
+
+  .sync-row,
+  .sync-actions {
+    width: 100%;
+  }
+
+  .sync-actions :deep(.el-button) {
+    flex: 1;
+    margin: 0;
+  }
 }
 </style>

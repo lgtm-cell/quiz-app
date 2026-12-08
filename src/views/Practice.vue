@@ -148,7 +148,9 @@ function backToIdle() {
         </el-radio-group>
       </div>
 
-      <el-button type="primary" size="large" @click="start">开始练习（{{ pool.length }} 题）</el-button>
+      <el-button class="start-btn" type="primary" size="large" @click="start">
+        开始练习（{{ pool.length }} 题）
+      </el-button>
     </el-card>
 
     <!-- 答题中 -->
@@ -286,5 +288,57 @@ function backToIdle() {
 .muted {
   color: #909399;
   font-size: 12px;
+}
+
+/* ------- 平板 ------- */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .status-inner {
+    gap: 12px;
+  }
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  .mode-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .start-btn {
+    width: 100%;
+  }
+
+  /* 状态栏换行：题号 / 统计一行，进度条独占一行 */
+  .status-inner {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .bar {
+    order: 3;
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .stat {
+    white-space: normal;
+  }
+
+  /* 底部操作区：手机端改为常规流式整行按钮，避免吸底浮层遮挡选项/解析 */
+  .actions {
+    position: static;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 0 4px;
+    background: transparent;
+    backdrop-filter: none;
+  }
+
+  .actions :deep(.el-button) {
+    width: 100%;
+    margin: 0;
+    margin-bottom: 0;
+  }
 }
 </style>

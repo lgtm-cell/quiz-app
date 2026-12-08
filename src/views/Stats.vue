@@ -53,7 +53,9 @@ onMounted(async () => {
         </div>
 
         <h3 class="section-title">各章节正确率</h3>
-        <el-table :data="stats.chapters" stripe style="width: 100%">
+
+        <!-- 桌面 / 平板：表格 -->
+        <el-table class="chapter-table" :data="stats.chapters" stripe style="width: 100%">
           <el-table-column prop="category" label="章节" min-width="180" />
           <el-table-column prop="total" label="做题数" width="100" align="center" />
           <el-table-column prop="correct" label="答对" width="100" align="center" />
@@ -72,6 +74,23 @@ onMounted(async () => {
             </template>
           </el-table-column>
         </el-table>
+
+        <!-- 手机：卡片列表，避免表格横向滚动 -->
+        <div class="chapter-cards">
+          <div v-for="row in stats.chapters" :key="row.category" class="chapter-card">
+            <div class="chapter-top">
+              <span class="chapter-name">{{ row.category }}</span>
+              <span class="acc-text" :class="row.accuracy >= 60 ? 'good' : 'bad'">{{ row.accuracy }}%</span>
+            </div>
+            <div class="chapter-meta">做题 {{ row.total }} · 答对 {{ row.correct }}</div>
+            <el-progress
+              :percentage="row.accuracy"
+              :stroke-width="10"
+              :color="row.accuracy >= 60 ? '#67c23a' : '#f56c6c'"
+              :show-text="false"
+            />
+          </div>
+        </div>
       </template>
     </el-card>
   </div>
@@ -159,5 +178,84 @@ onMounted(async () => {
 
 .bad {
   color: #f56c6c;
+}
+
+/* 手机专用卡片列表（桌面/平板隐藏） */
+.chapter-cards {
+  display: none;
+}
+
+/* ------- 平板 ------- */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .stat-card {
+    padding: 14px 8px;
+  }
+
+  .num {
+    font-size: 24px;
+  }
+
+  .label {
+    font-size: 11px;
+  }
+
+  .section-title {
+    font-size: 14px;
+    margin-bottom: 10px;
+  }
+
+  /* 表格换卡片，避免横向滚动 */
+  .chapter-table {
+    display: none;
+  }
+
+  .chapter-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .chapter-card {
+    border: 1px solid #ebeef5;
+    border-radius: 10px;
+    padding: 12px;
+    background: #fff;
+  }
+
+  .chapter-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .chapter-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: #303133;
+  }
+
+  .chapter-meta {
+    margin: 6px 0 8px;
+    font-size: 12px;
+    color: #909399;
+  }
+
+  .chapter-card .acc-text {
+    width: auto;
+  }
 }
 </style>

@@ -47,6 +47,23 @@ npm run preview    :: 预览构建结果 http://127.0.0.1:4173/
 - 重要数据请用「备份」页导出 ZIP 留存
 - 导出的 ZIP 结构与上传时一致，可以直接重新导入
 
+## 多设备同步（可选）
+
+默认是纯本地版，不同步。要开启云同步需要自己建一个 Supabase 免费项目：
+
+1. https://supabase.com 注册（可用 GitHub 登录）→ New project（Region 选 Singapore / Tokyo）
+2. 打开 **SQL Editor**，把 `supabase/schema.sql` 整段贴进去执行
+   - 会创建 `sync_spaces` 表
+   - RLS 全关，只开放 `sync_pull` / `sync_push` 两个函数，必须知道完整同步码才能读写
+3. 项目设置里复制 `Project URL` 和 `anon public key`
+4. 复制 `.env.example` 为 `.env.local`，填入这两个值
+5. `npm run build` 重新构建并部署
+
+之后在「备份」页就能看到「多设备同步」：生成同步码 → 上传；另一台设备输入同一个码 → 下载。
+
+> 注意：同步是**整份覆盖**（后上传的覆盖云端），不合并多端各自的答题记录。
+
+
 ## 目录结构
 
 ```

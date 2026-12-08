@@ -149,7 +149,12 @@ function fmtTime(ts: number): string {
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="错题重做" width="760px" destroy-on-close>
+    <el-dialog
+      v-model="dialogVisible"
+      title="错题重做"
+      width="min(760px, 92vw)"
+      destroy-on-close
+    >
       <QuestionCard v-if="active" :key="active.question.id" :question="active.question" @answered="onAnswered" />
       <template #footer>
         <el-button @click="dialogVisible = false">关闭</el-button>
@@ -252,5 +257,42 @@ function fmtTime(ts: number): string {
   margin-top: 12px;
   display: flex;
   gap: 8px;
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  .item {
+    padding: 12px;
+  }
+
+  .item-head {
+    gap: 6px;
+  }
+
+  /* 时间换行显示，不挤在一行 */
+  .time {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .stem {
+    font-size: 15px;
+    line-height: 1.7;
+  }
+
+  .answer-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .ops {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ops :deep(.el-button) {
+    width: 100%;
+    margin: 0;
+  }
 }
 </style>

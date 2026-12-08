@@ -11,16 +11,25 @@
 html,
 body,
 #app {
+  /* 先给旧浏览器 100% 兜底，支持的浏览器用 dvh（移动端地址栏不会遮挡内容） */
   height: 100%;
+  height: 100dvh;
+  width: 100%;
   margin: 0;
   padding: 0;
+  overflow-x: hidden;
 }
 
 .layout {
   height: 100%;
+  height: 100dvh;
 }
 
+/* 侧边导航：宽度用 CSS 控制，方便平板收窄 / 手机隐藏 */
 .aside {
+  width: 200px;
+  --el-aside-width: 200px;
+  flex: 0 0 200px;
   display: flex;
   flex-direction: column;
   background: #1f2d3d;
@@ -28,7 +37,7 @@ body,
 }
 
 .brand {
-  height: 60px;
+  height: 52px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -60,16 +69,32 @@ body,
 }
 
 .aside-foot {
-  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
   font-size: 12px;
   color: #7d8da1;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.foot-icon {
+  flex: none;
+  opacity: 0.85;
+}
+
+/* flex 子项允许收缩，避免内容把布局撑出横向滚动条 */
+.body {
+  min-width: 0;
 }
 
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  height: 52px;
+  padding: 0 20px;
   background: #fff;
   border-bottom: 1px solid #e5e7eb;
 }
@@ -82,18 +107,118 @@ body,
 .header-sub {
   font-size: 12px;
   color: #909399;
+  white-space: nowrap;
 }
 
 .main {
   padding: 20px;
+  min-width: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .page {
-  max-width: 1080px;
+  width: 100%;
+  max-width: 1200px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* ------- 手机底部导航（桌面/平板隐藏） ------- */
+.bottom-nav {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  background: #fff;
+  border-top: 1px solid #e5e7eb;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.05);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.bottom-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  font-size: 13px;
+  color: #606266;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bottom-item.active {
+  color: #409eff;
+  font-weight: 600;
+}
+
+/* ------- 平板 ------- */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .aside {
+    width: 160px;
+    --el-aside-width: 160px;
+    flex: 0 0 160px;
+  }
+
+  .header {
+    height: 50px;
+    padding: 0 16px;
+  }
+
+  .main {
+    padding: 16px;
+  }
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  /* 弹窗 / 确认框不要用固定宽度 */
+  .el-dialog {
+    width: 90% !important;
+    max-width: 90vw;
+    margin: 6vh auto !important;
+  }
+
+  .el-message-box {
+    width: 90% !important;
+    max-width: 90vw;
+  }
+
+  .el-dialog__body {
+    padding: 14px 12px;
+  }
+
+  .aside {
+    display: none;
+  }
+
+  .header {
+    height: 48px;
+    padding: 0 12px;
+  }
+
+  .header-sub {
+    display: none;
+  }
+
+  .main {
+    padding: 10px;
+    /* 给底部导航让出空间 */
+    padding-bottom: calc(62px + env(safe-area-inset-bottom));
+  }
+
+  .page {
+    gap: 12px;
+  }
+
+  .bottom-nav {
+    display: flex;
+  }
 }
 
 .page h2 {

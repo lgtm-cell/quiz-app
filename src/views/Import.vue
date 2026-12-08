@@ -5,6 +5,9 @@ import type { UploadFile } from 'element-plus'
 import { checkDb, db, type DbStatus } from '@/db'
 import { formatBytes } from '@/utils/image'
 import { parseBank, type ParsedBank, type ParseProgress } from '@/utils/import'
+import { useIsMobile } from '@/composables/useIsMobile'
+
+const isMobile = useIsMobile()
 
 const parsing = ref(false)
 const importing = ref(false)
@@ -197,7 +200,7 @@ function imageUrl(key: string): string | undefined {
           </div>
         </template>
 
-        <el-descriptions :column="3" border size="small">
+        <el-descriptions :column="isMobile ? 1 : 3" border size="small">
           <el-descriptions-item label="Excel">{{ result.stats.xlsxName }}</el-descriptions-item>
           <el-descriptions-item label="Sheet">{{ result.stats.sheetName }}</el-descriptions-item>
           <el-descriptions-item label="数据行">{{ result.stats.dataRows }}</el-descriptions-item>
@@ -318,15 +321,29 @@ function imageUrl(key: string): string | undefined {
       <template #header>
         <div class="card-head">
           <span>本地数据库状态</span>
-          <el-tag size="small" :type="dbStatus ? 'success' : 'info'">
-            {{ dbStatus ? '已连接' : '检测中' }}
+          <el-tag v-if="dbStatus" size="small" type="success">
+            已连接 · {{ dbStatus.questionCount }} 题
           </el-tag>
+          <el-tag v-else size="small" type="info">检测中…</el-tag>
         </div>
       </template>
-      <div v-if="dbStatus" class="db-line" id="db-status" data-ok="1">
-        DB_OK name={{ dbStatus.name }} v{{ dbStatus.version }} tables={{ dbStatus.tables.join(',') }}
-        questions={{ dbStatus.questionCount }} records={{ dbStatus.recordCount }} images={{ dbStatus.imageCount }}
+
+      <div v-if="dbStatus" class="db-summary">
+        <span class="db-dot" aria-hidden="true"></span>
+        数据保存在本机浏览器（IndexedDB），换设备请先导出备份
       </div>
+
+      <el-collapse v-if="dbStatus" class="db-detail">
+        <el-collapse-item name="detail">
+          <template #title>
+            <span class="db-detail-title">查看技术详情</span>
+          </template>
+          <div id="db-status" class="db-line" data-ok="1">
+            DB_OK name={{ dbStatus.name }} v{{ dbStatus.version }} tables={{ dbStatus.tables.join(',') }}
+            questions={{ dbStatus.questionCount }} records={{ dbStatus.recordCount }} images={{ dbStatus.imageCount }}
+          </div>
+        </el-collapse-item>
+      </el-collapse>
     </el-card>
   </div>
 </template>
@@ -556,5 +573,143 @@ function imageUrl(key: string): string | undefined {
   font-size: 12px;
   color: #4b5563;
   word-break: break-all;
+}
+
+.db-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #606266;
+}
+
+.db-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #67c23a;
+  box-shadow: 0 0 0 3px rgba(103, 194, 58, 0.15);
+}
+
+.db-detail {
+  margin-top: 12px;
+  border-top: 1px solid #f0f2f5;
+  border-bottom: none;
+}
+
+.db-detail :deep(.el-collapse-item__header) {
+  height: 36px;
+  line-height: 36px;
+  border-bottom: none;
+  font-size: 12px;
+  color: #909399;
+}
+
+.db-detail :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+}
+
+.db-detail-title {
+  color: #909399;
+}
+
+/* ------- 平板 ------- */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .q-image {
+    width: 180px;
+    height: 120px;
+  }
+
+  .sample-item,
+  .sample-image {
+    width: 200px;
+  }
+
+  .sample-image {
+    height: 130px;
+  }
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  /* 标题和右侧标签允许换行 */
+  .card-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* 上传区收紧，避免超出屏幕 */
+  .upload-inner {
+    padding: 10px 0;
+  }
+
+  .upload-icon {
+    font-size: 26px;
+    margin-bottom: 6px;
+  }
+
+  .upload-text {
+    font-size: 13px;
+    line-height: 1.6;
+    padding: 0 6px;
+  }
+
+  .upload-tip {
+    font-size: 11px;
+    padding: 0 6px;
+  }
+
+  /* 解析结果描述列表：单列 */
+  .el-descriptions :deep(.el-descriptions__label) {
+    min-width: 72px;
+  }
+
+  /* 预览卡片：选项单列、图片自适应 */
+  .q-options {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .q-image {
+    width: 100%;
+    height: auto;
+    max-height: 220px;
+  }
+
+  .q-images {
+    gap: 8px;
+  }
+
+  .sample-list {
+    gap: 10px;
+  }
+
+  .sample-item,
+  .sample-image {
+    width: 100%;
+  }
+
+  .sample-image {
+    height: 160px;
+  }
+
+  /* 操作区：常规流式整行按钮 */
+  .actions {
+    position: static;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 0 4px;
+    background: transparent;
+  }
+
+  .actions :deep(.el-button) {
+    width: 100%;
+    margin: 0;
+  }
+
+  .db-line {
+    font-size: 11px;
+  }
 }
 </style>

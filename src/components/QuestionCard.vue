@@ -180,14 +180,15 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 简答题 -->
-      <el-input
-        v-else
-        v-model="text"
-        type="textarea"
-        :rows="6"
-        :disabled="submitted"
-        placeholder="请在此作答…"
-      />
+      <div v-else class="essay">
+        <el-input
+          v-model="text"
+          type="textarea"
+          :rows="6"
+          :disabled="submitted"
+          placeholder="请在此作答…"
+        />
+      </div>
     </div>
 
     <div class="footer">
@@ -273,18 +274,24 @@ onBeforeUnmount(() => {
 
 .images {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
   gap: 12px;
   margin: 12px 0;
 }
 
 .img {
-  width: 320px;
+  width: auto;
+  max-width: min(100%, 520px);
+  height: auto;
+}
+
+.img :deep(.el-image__inner) {
+  display: block;
+  width: auto;
   max-width: 100%;
-  height: 220px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #fff;
+  height: auto;
+  margin: 10px auto;
 }
 
 .answer {
@@ -294,11 +301,13 @@ onBeforeUnmount(() => {
 .opt-group {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 10px;
   width: 100%;
 }
 
 .opt {
+  width: 100%;
   padding: 10px 12px;
   border: 1px solid #ebeef5;
   border-radius: 8px;
@@ -352,6 +361,17 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.fill-row :deep(.el-input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.essay :deep(textarea) {
+  width: 100%;
+  min-height: 120px;
+  line-height: 1.7;
 }
 
 .fill-no {
@@ -428,5 +448,90 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* ------- 平板 ------- */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .opt {
+    padding: 12px;
+    min-height: 44px;
+  }
+}
+
+/* ------- 手机 ------- */
+@media (max-width: 768px) {
+  .qcard :deep(.el-card__body) {
+    padding: 14px 12px;
+  }
+
+  .qhead {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* 题干字号放大 */
+  .stem {
+    font-size: 16px;
+    line-height: 1.75;
+  }
+
+  /* 配图不撑破屏幕 */
+  .images {
+    margin: 10px 0;
+  }
+
+  .img {
+    max-width: 100%;
+  }
+
+  /* 选项：整行、至少 44px、文字换行 */
+  .opt {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 12px;
+  }
+
+  .opt :deep(.el-radio),
+  .opt :deep(.el-checkbox) {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    height: auto;
+  }
+
+  .opt :deep(.el-radio__label),
+  .opt :deep(.el-checkbox__label) {
+    font-size: 15px;
+    line-height: 1.6;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  /* 填空题：标签在上，输入框整行 */
+  .fill-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .fill-no {
+    width: auto;
+  }
+
+  /* 简答题：整宽 + 最小高度 */
+  .essay :deep(textarea) {
+    width: 100%;
+    min-height: 120px;
+  }
+
+  /* 提交按钮整行 */
+  .footer :deep(.el-button) {
+    width: 100%;
+  }
+
+  .answer-line {
+    flex-wrap: wrap;
+  }
 }
 </style>
