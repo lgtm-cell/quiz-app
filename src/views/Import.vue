@@ -1,0 +1,560 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import type { UploadFile } from 'element-plus'
+import { checkDb, db, type DbStatus } from '@/db'
+import { formatBytes } from '@/utils/image'
+import { parseBank, type ParsedBank, type ParseProgress } from '@/utils/import'
+
+const parsing = ref(false)
+const importing = ref(false)
+const progress = ref({ percent: 0, message: '' })
+// 注意：必须用 shallowRef。解析结果里含 Blob，若被 Vue 包成响应式 Proxy，
+// IndexedDB 的 structured clone 会抛 DataCloneError（#<Object> could not be cloned）。
+const result = shallowRef<ParsedBank | null>(null)
+const parseError = ref('')
+const dbStatus = ref<DbStatus | null>(null)
+const importedCount = ref<number | null>(null)
+
+/** key -> objectURL，用于导入前的图片预览 */
+const imageUrls = ref(new Map<string, string>())
+const fileName = ref('')
+
+const previewQuestions = computed(() => result.value?.questions.slice(0, 10) ?? [])
+const hasBlockingIssues = computed(() => (result.value?.issues.length ?? 0) > 0)
+const typeStats = computed(() =>
+  Object.entries(result.value?.stats.byType ?? {}).sort((a, b) => b[1] - a[1]),
+)
+
+async function refreshDbStatus() {
+  try {
+    dbStatus.value = await checkDb()
+  } catch {
+    dbStatus.value = null
+  }
+}
+
+onMounted(refreshDbStatus)
+
+onBeforeUnmount(() => {
+  for (const url of imageUrls.value.values()) URL.revokeObjectURL(url)
+  imageUrls.value.clear()
+})
+
+function resetPreview() {
+  for (const url of imageUrls.value.values()) URL.revokeObjectURL(url)
+  imageUrls.value = new Map()
+  result.value = null
+  parseError.value = ''
+  importedCount.value = null
+  progress.value = { percent: 0, message: '' }
+}
+
+function onProgress(p: ParseProgress) {
+  const ratio = p.total > 0 ? p.current / p.total : 0
+  const base = p.phase === 'unzip' ? 5 : p.phase === 'parse' ? 20 : p.phase === 'image' ? 25 : 100
+  const span = p.phase === 'unzip' ? 15 : p.phase === 'parse' ? 5 : p.phase === 'image' ? 70 : 0
+  progress.value = { percent: Math.min(100, Math.round(base + span * ratio)), message: p.message }
+}
+
+async function onFileChange(uploadFile: UploadFile) {
+  const raw = uploadFile.raw
+  if (!raw) return
+  if (!/\.zip$/i.test(raw.name)) {
+    ElMessage.error('请上传 .zip 压缩包（我的题库.zip）')
+    return
+  }
+
+  resetPreview()
+  fileName.value = raw.name
+  parsing.value = true
+  progress.value = { percent: 0, message: '准备中…' }
+
+  try {
+    const parsed = await parseBank(raw, onProgress)
+    result.value = parsed
+
+    // 建预览 URL（同一 key 只建一次）
+    const urls = new Map<string, string>()
+    for (const img of parsed.images) urls.set(img.key, URL.createObjectURL(img.blob))
+    imageUrls.value = urls
+
+    if (parsed.issues.length) {
+      ElMessage.warning(`解析完成，但有 ${parsed.issues.length} 个问题需要处理`)
+    } else {
+      ElMessage.success(`解析完成：${parsed.questions.length} 题、${parsed.images.length} 张图`)
+    }
+  } catch (e) {
+    parseError.value = e instanceof Error ? e.message : String(e)
+    ElMessage.error(parseError.value)
+  } finally {
+    parsing.value = false
+    progress.value = { percent: 100, message: '完成' }
+  }
+}
+
+async function confirmImport() {
+  const parsed = result.value
+  if (!parsed) return
+  if (hasBlockingIssues.value) {
+    ElMessage.error('存在阻断性问题（如缺图），请修复 ZIP 后重新上传')
+    return
+  }
+
+  importing.value = true
+  try {
+    const existing = await db.questions.count()
+    if (existing > 0) {
+      await ElMessageBox.confirm(
+        `本地已有 ${existing} 道题，导入会先清空 questions / images 表再写入，确定继续？`,
+        '确认覆盖',
+        { type: 'warning', confirmButtonText: '清空并导入', cancelButtonText: '取消' },
+      )
+    }
+
+    await db.transaction('rw', db.questions, db.images, async () => {
+      await db.questions.clear()
+      await db.images.clear()
+      if (parsed.images.length) await db.images.bulkPut(parsed.images)
+      await db.questions.bulkPut(parsed.questions)
+    })
+
+    importedCount.value = parsed.questions.length
+    await refreshDbStatus()
+    ElMessage.success(`导入成功：${parsed.questions.length} 题、${parsed.images.length} 张图`)
+  } catch (e) {
+    // 用户点了取消也会走到这里
+    if (e !== 'cancel' && e !== 'close') {
+      console.error('[import] 写入失败', e)
+      ElMessage.error(e instanceof Error ? e.message : String(e))
+    }
+  } finally {
+    importing.value = false
+  }
+}
+
+function imageUrl(key: string): string | undefined {
+  return imageUrls.value.get(key)
+}
+</script>
+
+<template>
+  <div class="page">
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-head">
+          <h2>题库导入</h2>
+          <el-tag v-if="dbStatus" size="small" type="info">
+            当前库内 {{ dbStatus.questionCount }} 题 · {{ dbStatus.imageCount }} 图
+          </el-tag>
+        </div>
+      </template>
+
+      <el-upload
+        drag
+        accept=".zip"
+        :auto-upload="false"
+        :show-file-list="false"
+        :disabled="parsing || importing"
+        :on-change="onFileChange"
+      >
+        <div class="upload-inner">
+          <div class="upload-icon">📦</div>
+          <div class="upload-text">把 <b>我的题库.zip</b> 拖到这里，或点击选择文件</div>
+          <div class="upload-tip">ZIP 内需包含 题目.xlsx 与 images/ 目录</div>
+        </div>
+      </el-upload>
+
+      <el-progress
+        v-if="parsing"
+        class="progress"
+        :percentage="progress.percent"
+        :stroke-width="10"
+        striped
+        striped-flow
+      />
+      <div v-if="parsing" class="progress-msg">{{ progress.message }}</div>
+      <div v-if="fileName && !parsing" class="file-name">已选择：{{ fileName }}</div>
+
+      <el-alert
+        v-if="parseError"
+        class="mt12"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`解析失败：${parseError}`"
+      />
+    </el-card>
+
+    <template v-if="result">
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-head">
+            <span>解析结果</span>
+            <el-tag size="small" :type="hasBlockingIssues ? 'danger' : 'success'">
+              {{ hasBlockingIssues ? `${result.issues.length} 个问题` : '可以导入' }}
+            </el-tag>
+          </div>
+        </template>
+
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="Excel">{{ result.stats.xlsxName }}</el-descriptions-item>
+          <el-descriptions-item label="Sheet">{{ result.stats.sheetName }}</el-descriptions-item>
+          <el-descriptions-item label="数据行">{{ result.stats.dataRows }}</el-descriptions-item>
+          <el-descriptions-item label="题目">{{ result.questions.length }}</el-descriptions-item>
+          <el-descriptions-item label="图片">
+            {{ result.stats.imageCount }} 张 /
+            {{ formatBytes(result.stats.originalBytes) }} → {{ formatBytes(result.stats.compressedBytes) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="跳过">{{ result.stats.skippedRows }} 行</el-descriptions-item>
+          <el-descriptions-item label="题型分布" :span="3">
+            <el-tag v-for="[t, n] in typeStats" :key="t" size="small" class="mr6">{{ t }} {{ n }}</el-tag>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <el-alert
+          v-for="issue in result.issues"
+          :key="`i-${issue.row}-${issue.message}`"
+          class="mt8"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`第 ${issue.row} 行：${issue.message}`"
+        />
+        <el-alert
+          v-for="warn in result.warnings"
+          :key="`w-${warn}`"
+          class="mt8"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="warn"
+        />
+      </el-card>
+
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-head">
+            <span>导入预览（前 {{ previewQuestions.length }} 题）</span>
+            <span class="muted">共 {{ result.questions.length }} 题</span>
+          </div>
+        </template>
+
+        <div v-if="result.images.length" class="sample">
+          <div class="sample-head">
+            配图抽样（共 {{ result.images.length }} 张，展示前 {{ Math.min(3, result.images.length) }} 张）
+          </div>
+          <div class="sample-list">
+            <figure v-for="img in result.images.slice(0, 3)" :key="img.key" class="sample-item">
+              <el-image
+                :src="imageUrl(img.key)"
+                :preview-src-list="[imageUrl(img.key)!]"
+                fit="contain"
+                class="sample-image"
+                preview-teleported
+              />
+              <figcaption class="sample-cap">
+                {{ img.name }} · {{ img.width }}×{{ img.height }} ·
+                {{ formatBytes(img.originalSize) }} → {{ formatBytes(img.size) }}
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <div class="preview-list">
+          <div v-for="q in previewQuestions" :key="q.id" class="q-card">
+            <div class="q-head">
+              <el-tag size="small" type="primary">{{ q.type }}</el-tag>
+              <span class="q-id">#{{ q.id }}</span>
+              <span class="q-meta">{{ q.category }}</span>
+              <span class="q-meta">难度：{{ q.difficulty || '-' }}</span>
+            </div>
+
+            <div class="q-stem">{{ q.stem }}</div>
+
+            <div v-if="q.imageKeys?.length" class="q-images">
+              <el-image
+                v-for="key in q.imageKeys"
+                :key="key"
+                :src="imageUrl(key)"
+                :preview-src-list="[imageUrl(key)!]"
+                fit="contain"
+                class="q-image"
+                preview-teleported
+              />
+            </div>
+
+            <div v-if="q.options.length" class="q-options">
+              <div v-for="opt in q.options" :key="opt.key" class="q-option">
+                <span class="opt-key">{{ opt.key }}</span>
+                <span class="opt-text">{{ opt.text }}</span>
+              </div>
+            </div>
+
+            <div class="q-answer">
+              <span class="label">答案</span>
+              <span class="answer-text">{{ q.answer }}</span>
+              <span v-if="q.answerKeys?.length && q.type === '判断'" class="muted">
+                （映射为 {{ q.answerKeys[0] }}）
+              </span>
+            </div>
+            <div v-if="q.explain" class="q-explain">{{ q.explain }}</div>
+          </div>
+        </div>
+      </el-card>
+
+      <div class="actions">
+        <el-button type="primary" size="large" :loading="importing" :disabled="hasBlockingIssues" @click="confirmImport">
+          确认导入（{{ result.questions.length }} 题）
+        </el-button>
+        <el-button size="large" :disabled="importing" @click="resetPreview">清空重选</el-button>
+        <el-tag v-if="importedCount !== null" type="success" size="large">
+          已写入 {{ importedCount }} 题
+        </el-tag>
+      </div>
+    </template>
+
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-head">
+          <span>本地数据库状态</span>
+          <el-tag size="small" :type="dbStatus ? 'success' : 'info'">
+            {{ dbStatus ? '已连接' : '检测中' }}
+          </el-tag>
+        </div>
+      </template>
+      <div v-if="dbStatus" class="db-line" id="db-status" data-ok="1">
+        DB_OK name={{ dbStatus.name }} v{{ dbStatus.version }} tables={{ dbStatus.tables.join(',') }}
+        questions={{ dbStatus.questionCount }} records={{ dbStatus.recordCount }} images={{ dbStatus.imageCount }}
+      </div>
+    </el-card>
+  </div>
+</template>
+
+<style scoped>
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.card-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.upload-inner {
+  padding: 18px 0;
+}
+
+.upload-icon {
+  font-size: 34px;
+  line-height: 1;
+  margin-bottom: 10px;
+}
+
+.upload-text {
+  font-size: 14px;
+  color: #303133;
+}
+
+.upload-tip {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.progress {
+  margin-top: 16px;
+}
+
+.progress-msg,
+.file-name {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.mt8 {
+  margin-top: 8px;
+}
+
+.mt12 {
+  margin-top: 12px;
+}
+
+.mr6 {
+  margin-right: 6px;
+}
+
+.muted {
+  color: #909399;
+  font-size: 12px;
+}
+
+.preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sample {
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px dashed #e4e7ed;
+}
+
+.sample-head {
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 10px;
+}
+
+.sample-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.sample-item {
+  margin: 0;
+  width: 240px;
+}
+
+.sample-image {
+  width: 240px;
+  height: 150px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.sample-cap {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.5;
+}
+
+.q-card {
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #fafcff;
+}
+
+.q-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.q-id {
+  font-weight: 600;
+  color: #303133;
+}
+
+.q-meta {
+  font-size: 12px;
+  color: #909399;
+}
+
+.q-stem {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #303133;
+  white-space: pre-wrap;
+}
+
+.q-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.q-image {
+  width: 220px;
+  height: 150px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.q-options {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+}
+
+.q-option {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  color: #4b5563;
+  line-height: 1.6;
+}
+
+.opt-key {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e8f2ff;
+  color: #337ecc;
+  font-size: 12px;
+  text-align: center;
+  line-height: 18px;
+}
+
+.q-answer {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #303133;
+}
+
+.q-answer .label {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 8px;
+  border-radius: 4px;
+  background: #ecf5ff;
+  color: #337ecc;
+  font-size: 12px;
+}
+
+.answer-text {
+  font-weight: 600;
+  color: #67c23a;
+}
+
+.q-explain {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e4e7ed;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0;
+  background: #f5f7fa;
+}
+
+.db-line {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  color: #4b5563;
+  word-break: break-all;
+}
+</style>

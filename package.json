@@ -1,0 +1,32 @@
+{
+  "name": "quiz-app",
+  "version": "1.0.0",
+  "description": "纯前端答题软件：Vue3 + TypeScript + Vite + Element Plus + Dexie(IndexedDB)，无后端",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "element-plus": "^2.14.9",
+    "jszip": "^3.10.2",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.1"
+  }
+}
