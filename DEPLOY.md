@@ -3,6 +3,22 @@
 纯静态站点：`npm run build` 产出 `dist/`，把整个目录上传到任意静态托管即可。
 路由使用 hash 模式（`#/import`），不需要服务端重写规则。
 
+## 已上线地址
+
+- 线上：https://lgtm-cell.github.io/quiz-app/
+- 仓库：https://github.com/lgtm-cell/quiz-app
+
+### GitHub Pages 手动更新
+
+```bat
+npm run build
+:: 把 dist 里的内容推到 gh-pages 分支（需要先把 dist 复制到临时目录并 git init）
+git subtree push --prefix dist origin gh-pages
+```
+
+> 注意：Pages 默认走 Jekyll，会忽略 `_` 开头的文件（Vite 的 `_plugin-vue_export-helper*.js`），
+> 所以 `npm run build` 后会自动生成 `dist/.nojekyll`（见 `scripts/postbuild.mjs`），不要删。
+
 ## 本地验证
 
 ```bat
