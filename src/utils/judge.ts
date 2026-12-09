@@ -74,7 +74,10 @@ export function judgeAnswer(q: Question, userAnswer: string): JudgeResult {
     case '填空': {
       const user = splitFillAnswers(userAnswer)
       const expected = q.answerKeys ?? []
-      const correct = expected.length > 0 && user.length === expected.length && user.every((v, i) => v === expected[i])
+      // 去首尾空格后比较，且忽略大小写（OSI = osi，中文不受影响）
+      const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+      const correct =
+        expected.length > 0 && user.length === expected.length && user.every((v, i) => sameText(v, expected[i]))
       return { correct, expectedText, userText: user.join('；') }
     }
 
