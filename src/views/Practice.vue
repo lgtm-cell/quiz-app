@@ -24,6 +24,61 @@ const summaryAccuracy = computed(() =>
   summary.value.total ? Math.round((summary.value.correct / summary.value.total) * 100) : 0,
 )
 
+/* ---------------- 断点续做（本地保存练习进度） ---------------- */
+
+interface PracticeSession {
+  mode: 'sequence' | 'random'
+  ids: string[]
+  /** 下一道要做的题在 ids 里的下标 */
+  nextIndex: number
+  answeredCount: number
+  correctCount: number
+  startedAt: number
+  updatedAt: number
+}
+
+const SESSION_KEY = 'quiz-practice-session'
+const savedSession = ref<PracticeSession | null>(null)
+const startedAt = ref(0)
+
+const savedAccuracy = computed(() => {
+  const s = savedSession.value
+  if (!s || !s.answeredCount) return 0
+  return Math.round((s.correctCount / s.answeredCount) * 100)
+})
+
+function readSession(): PracticeSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const s = JSON.parse(raw) as PracticeSession
+    if (!s || !Array.isArray(s.ids) || !s.ids.length) return null
+    return s
+  } catch {
+    return null
+  }
+}
+
+function persistSession(nextIndex: number) {
+  if (!deck.value.length) return
+  const s: PracticeSession = {
+    mode: mode.value,
+    ids: deck.value.map((q) => q.id),
+    nextIndex,
+    answeredCount: answeredCount.value,
+    correctCount: correctCount.value,
+    startedAt: startedAt.value || Date.now(),
+    updatedAt: Date.now(),
+  }
+  localStorage.setItem(SESSION_KEY, JSON.stringify(s))
+  savedSession.value = s
+}
+
+function clearSession() {
+  localStorage.removeItem(SESSION_KEY)
+  savedSession.value = null
+}
+
 const current = computed(() => deck.value[cursor.value] ?? null)
 const total = computed(() => deck.value.length)
 const accuracy = computed(() =>
@@ -57,6 +112,18 @@ async function loadPool() {
     pool.value = questions.sort(byId)
     const correct = records.filter((r) => r.isCorrect).length
     summary.value = { total: records.length, correct }
+
+    // 恢复上次未完成的练习（题库改过的话按现有题目过滤）
+    const saved = readSession()
+    if (saved) {
+      const existing = new Set(pool.value.map((q) => q.id))
+      const ids = saved.ids.filter((id) => existing.has(id))
+      if (!ids.length || saved.nextIndex >= ids.length) {
+        clearSession()
+      } else {
+        savedSession.value = { ...saved, ids }
+      }
+    }
   } finally {
     loading.value = false
   }
@@ -66,10 +133,33 @@ onMounted(loadPool)
 
 function start() {
   const ordered = [...pool.value].sort(byId)
+  clearSession()
   deck.value = mode.value === 'random' ? shuffle(ordered) : ordered
   cursor.value = 0
   answeredCount.value = 0
   correctCount.value = 0
+  hasAnswered.value = false
+  startedAt.value = Date.now()
+  phase.value = 'running'
+  persistSession(0)
+}
+
+/** 继续上次没做完的练习：保持原来的出题顺序和进度 */
+function resume() {
+  const s = savedSession.value
+  if (!s) return
+  const map = new Map(pool.value.map((q) => [q.id, q]))
+  const ordered = s.ids.map((id) => map.get(id)).filter((q): q is Question => Boolean(q))
+  if (!ordered.length) {
+    clearSession()
+    return
+  }
+  deck.value = ordered
+  cursor.value = Math.min(s.nextIndex, ordered.length - 1)
+  answeredCount.value = s.answeredCount
+  correctCount.value = s.correctCount
+  mode.value = s.mode
+  startedAt.value = s.startedAt || Date.now()
   hasAnswered.value = false
   phase.value = 'running'
 }
@@ -91,6 +181,8 @@ async function onAnswered(payload: { isCorrect: boolean; userAnswer: string }) {
     hasAnswered.value = true
     summary.value.total += 1
     if (payload.isCorrect) summary.value.correct += 1
+    // 已答但还没点「下一题」就关页面的话，下次直接从下一题继续
+    persistSession(cursor.value + 1)
   } catch (e) {
     console.error('[practice] 记录保存失败', e)
     ElMessage.error('答题记录保存失败：' + (e instanceof Error ? e.message : String(e)))
@@ -103,15 +195,18 @@ function next() {
   if (!hasAnswered.value) return
   if (isLast.value) {
     phase.value = 'finished'
+    clearSession()
     return
   }
   cursor.value += 1
   hasAnswered.value = false
+  persistSession(cursor.value)
 }
 
 function backToIdle() {
   phase.value = 'idle'
   hasAnswered.value = false
+  clearSession()
 }
 </script>
 
@@ -134,6 +229,19 @@ function backToIdle() {
     <el-card v-else-if="phase === 'idle'" shadow="never">
       <h2>开始练习</h2>
       <p class="hint">题库共 {{ pool.length }} 题。选择出题顺序后开始，每题提交后会立刻判分并写入答题记录。</p>
+
+      <div v-if="savedSession" class="resume-card">
+        <div class="resume-text">
+          上次练到第
+          <b>{{ savedSession.nextIndex + 1 }} / {{ savedSession.ids.length }}</b>
+          题，已答 {{ savedSession.answeredCount }} 题，正确率 {{ savedAccuracy }}%
+        </div>
+        <div class="resume-actions">
+          <el-button type="primary" @click="resume">继续上次练习</el-button>
+          <el-button @click="clearSession">放弃进度</el-button>
+        </div>
+        <div class="resume-hint">切换页面、关闭浏览器都不会丢，下次回来还能接着做</div>
+      </div>
 
       <div v-if="summary.total" class="summary-line">
         累计已答 <b>{{ summary.total }}</b> 次，正确率 <b>{{ summaryAccuracy }}%</b>
@@ -223,6 +331,37 @@ function backToIdle() {
   color: #606266;
 }
 
+/* 断点续做提示 */
+.resume-card {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #d9ecff;
+  border-radius: 8px;
+  background: #f4f9ff;
+}
+
+.resume-text {
+  font-size: 14px;
+  color: #303133;
+  line-height: 1.6;
+}
+
+.resume-text b {
+  color: #409eff;
+}
+
+.resume-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.resume-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
 .summary-line b {
   color: #303133;
 }
@@ -302,6 +441,16 @@ function backToIdle() {
   .mode-row {
     flex-wrap: wrap;
     gap: 10px;
+  }
+
+  .resume-actions {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .resume-actions :deep(.el-button) {
+    width: 100%;
+    margin: 0;
   }
 
   .start-btn {
