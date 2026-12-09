@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { db, type Question } from '@/db'
 import QuestionCard from '@/components/QuestionCard.vue'
 
@@ -206,7 +206,36 @@ function next() {
 function backToIdle() {
   phase.value = 'idle'
   hasAnswered.value = false
-  clearSession()
+}
+
+/** 结束本轮：先确认防误触，默认保留进度，下次可继续 */
+async function endRound() {
+  const answered = answeredCount.value
+  try {
+    await ElMessageBox.confirm(
+      answered > 0
+        ? `已答 ${answered} 题，记录已保存。本轮进度会保留，下次回来可以继续。`
+        : '本轮还没开始答题，结束后不会留下进度。',
+      '结束本轮练习？',
+      {
+        type: 'warning',
+        confirmButtonText: answered > 0 ? '结束并保留进度' : '结束',
+        cancelButtonText: '继续答题',
+        distinguishCancelAndClose: true,
+      },
+    )
+  } catch {
+    return
+  }
+
+  hasAnswered.value = false
+  if (answered > 0) {
+    // 保留 session，回到开始页会显示「继续上次练习」
+    phase.value = 'idle'
+  } else {
+    clearSession()
+    phase.value = 'idle'
+  }
 }
 </script>
 
@@ -281,7 +310,7 @@ function backToIdle() {
         <el-button v-if="hasAnswered" type="primary" size="large" :loading="saving" @click="next">
           {{ isLast ? '查看本轮结果' : '下一题' }}
         </el-button>
-        <el-button size="large" @click="backToIdle">结束本轮</el-button>
+        <el-button size="large" @click="endRound">结束本轮</el-button>
       </div>
     </template>
 
