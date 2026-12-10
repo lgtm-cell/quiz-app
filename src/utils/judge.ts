@@ -39,11 +39,30 @@ export function userAnswerText(q: Question, userAnswer: string): string {
 }
 
 /**
+ * 判题用的文本归一化：
+ * - 全角字母/数字/符号 → 半角（１ → 1，Ａ → A，～ → ~）
+ * - 各种波浪线 / 横线统一成 "-"（1～4094 = 1-4094 = 1~4094）
+ * - 去掉末尾的中英文标点（用户名 与 用户名。 视为相同）
+ * - 忽略大小写
+ */
+export function normalizeAnswerText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\u3000/g, ' ')
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\u301C\u2010-\u2015]/g, '-')
+    .replace(/[~]/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/[。，、；：,;:!?！？.]+$/g, '')
+    .toLowerCase()
+}
+
+/**
  * 判题（严格按 PROJECT.md）：
  * - 单选 / 图片：比对字母
  * - 多选：拆字母、排序后逐位比对
  * - 判断：正确/错误 ↔ A/B 映射后比对
- * - 填空：按中文分号拆分，逐空去掉首尾空格后完全一致
+ * - 填空：按中文分号拆分，逐空归一化后比对（忽略空白、大小写、全半角、尾部标点）
  * - 简答：返回 null，交给用户自评
  */
 export function judgeAnswer(q: Question, userAnswer: string): JudgeResult {
@@ -74,10 +93,10 @@ export function judgeAnswer(q: Question, userAnswer: string): JudgeResult {
     case '填空': {
       const user = splitFillAnswers(userAnswer)
       const expected = q.answerKeys ?? []
-      // 去首尾空格后比较，且忽略大小写（OSI = osi，中文不受影响）
-      const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
       const correct =
-        expected.length > 0 && user.length === expected.length && user.every((v, i) => sameText(v, expected[i]))
+        expected.length > 0 &&
+        user.length === expected.length &&
+        user.every((v, i) => normalizeAnswerText(v) === normalizeAnswerText(expected[i]))
       return { correct, expectedText, userText: user.join('；') }
     }
 
