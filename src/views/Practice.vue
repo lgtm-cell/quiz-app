@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { db, type Question } from '@/db'
+import { db, type Question, type QuestionType } from '@/db'
 import QuestionCard from '@/components/QuestionCard.vue'
 
 const router = useRouter()
@@ -105,6 +105,54 @@ function shuffle<T>(list: T[]): T[] {
   return arr
 }
 
+/* ---------------- 题型筛选 ---------------- */
+
+const ALL_TYPES: QuestionType[] = ['单选', '多选', '判断', '填空', '简答', '图片']
+const TYPES_KEY = 'quiz-practice-types'
+
+function readTypes(): QuestionType[] {
+  try {
+    const raw = localStorage.getItem(TYPES_KEY)
+    if (!raw) return [...ALL_TYPES]
+    const arr = JSON.parse(raw) as QuestionType[]
+    const valid = arr.filter((t) => ALL_TYPES.includes(t))
+    return valid.length ? valid : [...ALL_TYPES]
+  } catch {
+    return [...ALL_TYPES]
+  }
+}
+
+const selectedTypes = ref<QuestionType[]>(readTypes())
+
+const typeCounts = computed(() => {
+  const m: Record<string, number> = {}
+  for (const q of pool.value) m[q.type] = (m[q.type] ?? 0) + 1
+  return m
+})
+
+const filteredPool = computed(() => pool.value.filter((q) => selectedTypes.value.includes(q.type)))
+
+function persistTypes() {
+  localStorage.setItem(TYPES_KEY, JSON.stringify(selectedTypes.value))
+}
+
+function toggleType(type: QuestionType) {
+  selectedTypes.value = selectedTypes.value.includes(type)
+    ? selectedTypes.value.filter((t) => t !== type)
+    : [...selectedTypes.value, type]
+  persistTypes()
+}
+
+function selectAllTypes() {
+  selectedTypes.value = [...ALL_TYPES]
+  persistTypes()
+}
+
+function clearTypes() {
+  selectedTypes.value = []
+  persistTypes()
+}
+
 async function loadPool() {
   loading.value = true
   try {
@@ -132,7 +180,9 @@ async function loadPool() {
 onMounted(loadPool)
 
 function start() {
-  const ordered = [...pool.value].sort(byId)
+  const source = filteredPool.value
+  if (!source.length) return
+  const ordered = [...source].sort(byId)
   clearSession()
   deck.value = mode.value === 'random' ? shuffle(ordered) : ordered
   cursor.value = 0
@@ -277,6 +327,29 @@ async function endRound() {
         <router-link class="link" to="/stats">查看统计</router-link>
       </div>
 
+      <div class="filter-block">
+        <div class="filter-head">
+          <span class="mode-label">题型</span>
+          <span class="filter-actions">
+            <el-button text size="small" @click="selectAllTypes">全选</el-button>
+            <el-button text size="small" :disabled="!selectedTypes.length" @click="clearTypes">清空</el-button>
+          </span>
+        </div>
+        <div class="type-chips">
+          <el-check-tag
+            v-for="t in ALL_TYPES"
+            :key="t"
+            :checked="selectedTypes.includes(t)"
+            @change="toggleType(t)"
+          >
+            {{ t }}<span class="chip-count">{{ typeCounts[t] ?? 0 }}</span>
+          </el-check-tag>
+        </div>
+        <div class="filter-hint">
+          当前可练 <b>{{ filteredPool.length }}</b> 题（共 {{ pool.length }} 题）
+        </div>
+      </div>
+
       <div class="mode-row">
         <span class="mode-label">出题顺序</span>
         <el-radio-group v-model="mode">
@@ -285,9 +358,16 @@ async function endRound() {
         </el-radio-group>
       </div>
 
-      <el-button class="start-btn" type="primary" size="large" @click="start">
-        开始练习（{{ pool.length }} 题）
+      <el-button
+        class="start-btn"
+        type="primary"
+        size="large"
+        :disabled="!filteredPool.length"
+        @click="start"
+      >
+        开始练习（{{ filteredPool.length }} 题）
       </el-button>
+      <div v-if="!filteredPool.length" class="filter-empty">至少选一个题型才能开始</div>
     </el-card>
 
     <!-- 答题中 -->
@@ -352,6 +432,60 @@ async function endRound() {
   align-items: center;
   gap: 14px;
   margin-bottom: 20px;
+}
+
+/* 题型筛选 */
+.filter-block {
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border: 1px solid #ebeef5;
+  border-radius: 10px;
+  background: #fafcff;
+}
+
+.filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-actions :deep(.el-button) {
+  padding: 2px 6px;
+}
+
+.type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.type-chips :deep(.el-check-tag) {
+  font-size: 13px;
+  padding: 6px 12px;
+}
+
+.chip-count {
+  margin-left: 6px;
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+.filter-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.filter-hint b {
+  color: #409eff;
+}
+
+.filter-empty {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #e6a23c;
 }
 
 .summary-line {
