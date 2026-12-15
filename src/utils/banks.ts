@@ -67,7 +67,9 @@ export async function ensureDefaultBank(): Promise<void> {
 }
 
 export async function listBanks(): Promise<BankMeta[]> {
-  return db.banks.orderBy('updatedAt').reverse().toArray()
+  // 按「导入先后」固定排序：第一个导入的永远是第 1 套，编号不会因答题/切换而变化
+  const all = await db.banks.toArray()
+  return all.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
 }
 
 export function newBankId(): string {

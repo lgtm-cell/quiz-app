@@ -248,7 +248,7 @@ function imageUrl(key: string): string | undefined {
     <el-card shadow="never" class="bank-card">
       <template #header>
         <div class="card-head">
-          <span class="bank-title">我的题库</span>
+          <span class="bank-title">我的题库<span class="bank-hint">按导入先后固定编号</span></span>
           <el-tag v-if="banks.length" size="small" type="info">共 {{ banks.length }} 套</el-tag>
         </div>
       </template>
@@ -263,13 +263,15 @@ function imageUrl(key: string): string | undefined {
         >
           <div class="bank-main">
             <div class="bank-name-row">
-              <span class="bank-index">{{ index + 1 }}</span>
+              <span class="bank-index" :title="`第 ${index + 1} 套（按导入先后固定编号）`">
+                第{{ index + 1 }}套
+              </span>
               <span class="bank-name">{{ b.name }}</span>
               <el-tag v-if="b.id === activeBankId" size="small" type="success">当前使用</el-tag>
             </div>
             <div class="bank-meta">
               {{ b.questionCount }} 题 · {{ b.imageCount }} 图 · {{ b.recordCount }} 条记录
-              <span class="bank-time">{{ fmtBankTime(b.updatedAt) }} 更新</span>
+              <span class="bank-time">导入于 {{ fmtBankTime(b.createdAt) }}</span>
             </div>
           </div>
           <div class="bank-ops">
@@ -875,6 +877,13 @@ function imageUrl(key: string): string | undefined {
   color: #303133;
 }
 
+.bank-hint {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
+}
+
 .bank-list {
   display: flex;
   flex-direction: column;
@@ -910,16 +919,13 @@ function imageUrl(key: string): string | undefined {
 
 .bank-index {
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 10px;
   background: #ecf5ff;
   color: #409eff;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .bank-name {
