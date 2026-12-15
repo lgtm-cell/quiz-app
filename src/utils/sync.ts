@@ -1,9 +1,10 @@
 import { db, type AnswerRecord, type Question } from '@/db'
+import { exportAllBanks, getActiveBankId, importBanks, type BankFull } from './banks'
 
 /**
- * 云同步（Supabase）
+ * 云同步（Supabase）—— 整库同步
  *
- * 数据量估算：143 题 JSON ~200KB + 14 张 webp ~400KB → base64 后约 1MB/次。
+ * 一个同步码对应「全部题库」（题目 + 图片 + 答题记录）。
  * 走「同步码」模式：不需要注册账号，8 位随机码就是这份数据的钥匙。
  *
  * 安全说明：数据库表对 anon 角色完全关闭（无 RLS policy），
@@ -32,18 +33,32 @@ export interface SyncImage {
   data: string
 }
 
-export interface SyncPayload {
-  version: 1
-  updatedAt: string
+export interface SyncBank {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
   questions: Question[]
   images: SyncImage[]
   records: AnswerRecord[]
 }
 
-export interface SyncCounts {
-  questions: number
-  images: number
-  records: number
+export interface SyncPayload {
+  version: 2
+  updatedAt: string
+  activeBankId: string
+  banks: SyncBank[]
+}
+
+/** 云端题库摘要（下载选择用） */
+export interface RemoteBankSummary {
+  id: string
+  name: string
+  questionCount: number
+  imageCount: number
+  recordCount: number
+  updatedAt: number
+  active: boolean
 }
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -76,7 +91,7 @@ export function loadLastSync(): string {
   return localStorage.getItem(LAST_SYNC_KEY) ?? ''
 }
 
-function saveLastSync(iso: string) {
+export function saveLastSyncTime(iso: string) {
   localStorage.setItem(LAST_SYNC_KEY, iso)
 }
 
@@ -123,34 +138,8 @@ async function base64ToBlob(data: string, mime: string): Promise<Blob> {
   return res.blob()
 }
 
-/** 收集本地全部数据 */
-export async function buildPayload(): Promise<SyncPayload> {
-  const [questions, images, records] = await Promise.all([
-    db.questions.toArray(),
-    db.images.toArray(),
-    db.records.toArray(),
-  ])
-
-  const syncImages: SyncImage[] = []
-  for (const img of images) {
-    syncImages.push({
-      key: img.key,
-      name: img.name,
-      mime: img.mime,
-      width: img.width,
-      height: img.height,
-      originalSize: img.originalSize,
-      size: img.size,
-      createdAt: img.createdAt,
-      data: await blobToBase64(img.blob),
-    })
-  }
-
-  return { version: 1, updatedAt: new Date().toISOString(), questions, images: syncImages, records }
-}
-
-/** 本地数据概况，用于确认弹窗 */
-export async function localCounts(): Promise<SyncCounts> {
+/** 本地数据概况（当前题库），用于确认弹窗 */
+export async function localCounts(): Promise<{ questions: number; images: number; records: number }> {
   const [questions, images, records] = await Promise.all([
     db.questions.count(),
     db.images.count(),
@@ -159,54 +148,154 @@ export async function localCounts(): Promise<SyncCounts> {
   return { questions, images, records }
 }
 
-/** 上传（整份覆盖云端） */
-export async function pushToCloud(code: string): Promise<SyncCounts> {
+/** 收集本地全部题库（当前题库 + 其它题库快照） */
+export async function buildPayload(): Promise<SyncPayload> {
+  const all = await exportAllBanks()
+  const banks: SyncBank[] = []
+
+  for (const b of all) {
+    // 跳过完全空的题库（例如还没导入过的默认题库）
+    if (!b.questions.length && !b.records.length) continue
+    const images: SyncImage[] = []
+    for (const img of b.images) {
+      images.push({
+        key: img.key,
+        name: img.name,
+        mime: img.mime,
+        width: img.width,
+        height: img.height,
+        originalSize: img.originalSize,
+        size: img.size,
+        createdAt: img.createdAt,
+        data: await blobToBase64(img.blob),
+      })
+    }
+    banks.push({
+      id: b.id,
+      name: b.name,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+      questions: b.questions,
+      images,
+      records: b.records,
+    })
+  }
+
+  return { version: 2, updatedAt: new Date().toISOString(), activeBankId: getActiveBankId(), banks }
+}
+
+export interface PushResult {
+  bankCount: number
+  questions: number
+  images: number
+  records: number
+}
+
+/** 上传：全部题库整份覆盖云端 */
+export async function pushAllToCloud(code: string): Promise<PushResult> {
   const payload = await buildPayload()
+  if (!payload.banks.length) throw new Error('本地还没有题目，先导入题库')
   await rpc<unknown>('sync_push', { p_code: normalizeCode(code), p_data: payload })
   saveCode(normalizeCode(code))
-  saveLastSync(payload.updatedAt)
+  saveLastSyncTime(payload.updatedAt)
   return {
-    questions: payload.questions.length,
-    images: payload.images.length,
-    records: payload.records.length,
+    bankCount: payload.banks.length,
+    questions: payload.banks.reduce((n, b) => n + b.questions.length, 0),
+    images: payload.banks.reduce((n, b) => n + b.images.length, 0),
+    records: payload.banks.reduce((n, b) => n + b.records.length, 0),
   }
 }
 
-/** 下载（整份覆盖本地） */
-export async function pullFromCloud(code: string): Promise<SyncCounts> {
-  const payload = (await rpc<SyncPayload | null>('sync_pull', { p_code: normalizeCode(code) })) ?? null
-  if (!payload || !payload.questions?.length) {
-    throw new Error('这个同步码对应的云端数据为空（或者不存在）')
+/** 拉取云端原始数据（兼容老的 v1 单题库格式） */
+export async function fetchRemotePayload(code: string): Promise<SyncPayload> {
+  const raw = await rpc<unknown>('sync_pull', { p_code: normalizeCode(code) })
+  if (!raw) throw new Error('这个同步码对应的云端数据为空（或者不存在）')
+
+  const p = raw as Record<string, unknown>
+  if (p.version === 2 && Array.isArray(p.banks)) {
+    return p as unknown as SyncPayload
   }
 
-  const imageRows = await Promise.all(
-    (payload.images ?? []).map(async (img) => ({
-      key: img.key,
-      name: img.name,
-      mime: img.mime,
-      width: img.width,
-      height: img.height,
-      originalSize: img.originalSize,
-      size: img.size,
-      createdAt: img.createdAt,
-      blob: await base64ToBlob(img.data, img.mime),
-    })),
-  )
+  // 兼容旧版本（v1）：只有一个题库
+  if (Array.isArray(p.questions) && (p.questions as unknown[]).length) {
+    const now = Date.now()
+    const bank: SyncBank = {
+      id: 'cloud-bank',
+      name: '云端题库',
+      createdAt: now,
+      updatedAt: now,
+      questions: p.questions as Question[],
+      images: (p.images as SyncImage[]) ?? [],
+      records: (p.records as AnswerRecord[]) ?? [],
+    }
+    return {
+      version: 2,
+      updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : new Date().toISOString(),
+      activeBankId: bank.id,
+      banks: [bank],
+    }
+  }
 
-  await db.transaction('rw', db.questions, db.images, db.records, async () => {
-    await db.questions.clear()
-    await db.images.clear()
-    await db.records.clear()
-    await db.questions.bulkPut(payload.questions)
-    if (imageRows.length) await db.images.bulkPut(imageRows)
-    if (payload.records?.length) await db.records.bulkPut(payload.records)
-  })
+  throw new Error('云端数据格式无法识别')
+}
 
-  saveCode(normalizeCode(code))
-  saveLastSync(payload.updatedAt)
+/** 把云端题库列表转成摘要（用于勾选界面） */
+export function summarizeBanks(payload: SyncPayload): RemoteBankSummary[] {
+  return payload.banks.map((b) => ({
+    id: b.id,
+    name: b.name,
+    questionCount: b.questions?.length ?? 0,
+    imageCount: b.images?.length ?? 0,
+    recordCount: b.records?.length ?? 0,
+    updatedAt: b.updatedAt,
+    active: b.id === payload.activeBankId,
+  }))
+}
+
+/** 把选中的云端题库解码成可写入的本地结构（图片 base64 → Blob） */
+export async function materializeBanks(payload: SyncPayload, ids: string[]): Promise<BankFull[]> {
+  const out: BankFull[] = []
+  for (const b of payload.banks) {
+    if (!ids.includes(b.id)) continue
+    const images = await Promise.all(
+      (b.images ?? []).map(async (img) => ({
+        key: img.key,
+        name: img.name,
+        mime: img.mime,
+        width: img.width,
+        height: img.height,
+        originalSize: img.originalSize,
+        size: img.size,
+        createdAt: img.createdAt,
+        blob: await base64ToBlob(img.data, img.mime),
+      })),
+    )
+    out.push({
+      id: b.id,
+      name: b.name,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+      questions: b.questions ?? [],
+      images,
+      records: b.records ?? [],
+    })
+  }
+  return out
+}
+
+/** 导入选中的云端题库到本地（合并：同 id 覆盖，本地独有保留） */
+export async function importSelectedBanks(
+  payload: SyncPayload,
+  ids: string[],
+): Promise<{ bankCount: number; questions: number; images: number; records: number; activeId: string }> {
+  const selected = await materializeBanks(payload, ids)
+  const { activeId } = await importBanks(selected, payload.activeBankId)
+  saveLastSyncTime(payload.updatedAt)
   return {
-    questions: payload.questions.length,
-    images: payload.images?.length ?? 0,
-    records: payload.records?.length ?? 0,
+    bankCount: selected.length,
+    questions: selected.reduce((n, b) => n + b.questions.length, 0),
+    images: selected.reduce((n, b) => n + b.images.length, 0),
+    records: selected.reduce((n, b) => n + b.records.length, 0),
+    activeId,
   }
 }

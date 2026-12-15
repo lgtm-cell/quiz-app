@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import QRCode from 'qrcode'
 import { db } from '@/db'
 import { buildBankZip, buildRecordsCsv, downloadBlob, timestamp } from '@/utils/export'
 import {
+  fetchRemotePayload,
   generateCode,
+  importSelectedBanks,
   isValidCode,
   loadLastSync,
   loadSavedCode,
   localCounts,
   normalizeCode,
-  pullFromCloud,
-  pushToCloud,
+  pushAllToCloud,
   saveCode,
+  summarizeBanks,
   syncConfigured,
+  type RemoteBankSummary,
+  type SyncPayload,
 } from '@/utils/sync'
 
 const route = useRoute()
@@ -158,7 +162,7 @@ async function pushToCloudAction() {
 
   try {
     await ElMessageBox.confirm(
-      `将把本机 ${local.questions} 题、${local.images} 张图、${local.records} 条记录整份上传，覆盖同步码 ${code} 原来的数据。`,
+      `将把本机全部题库（当前题库 ${local.questions} 题、${local.images} 张图、${local.records} 条记录，以及其它已保存的题库）整份上传，覆盖同步码 ${code} 原来的数据。`,
       '上传到云端',
       { type: 'warning', confirmButtonText: '上传', cancelButtonText: '取消' },
     )
@@ -168,15 +172,30 @@ async function pushToCloudAction() {
 
   syncing.value = 'up'
   try {
-    const done = await pushToCloud(code)
+    const done = await pushAllToCloud(code)
     lastSync.value = loadLastSync()
-    ElMessage.success(`已上传：${done.questions} 题、${done.images} 张图、${done.records} 条记录`)
+    ElMessage.success(`已上传 ${done.bankCount} 个题库：${done.questions} 题、${done.images} 张图、${done.records} 条记录`)
   } catch (e) {
     console.error('[sync] 上传失败', e)
     ElMessage.error('上传失败：' + (e instanceof Error ? e.message : String(e)))
   } finally {
     syncing.value = ''
   }
+}
+
+/* 下载：先拉云端题库列表，勾选后再导入 */
+const remoteDialog = ref(false)
+// 必须用 shallowRef：payload 里含图片 Blob / 大量对象，被 Vue 包成响应式 Proxy 后
+// IndexedDB 写入会抛 DataCloneError（#<Object> could not be cloned）
+const remotePayload = shallowRef<SyncPayload | null>(null)
+const remoteBanks = ref<RemoteBankSummary[]>([])
+const selectedRemoteIds = ref<string[]>([])
+const importingRemote = ref(false)
+
+function fmtRemoteTime(ts: number): string {
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 async function pullFromCloudAction() {
@@ -187,28 +206,44 @@ async function pullFromCloudAction() {
     return
   }
 
-  const local = await localCounts()
+  syncing.value = 'down'
   try {
-    await ElMessageBox.confirm(
-      `将下载同步码 ${code} 的云端数据，覆盖本机现有的 ${local.questions} 题、${local.images} 张图、${local.records} 条记录。`,
-      '从云端下载',
-      { type: 'warning', confirmButtonText: '下载并覆盖', cancelButtonText: '取消' },
-    )
-  } catch {
+    const payload = await fetchRemotePayload(code)
+    remotePayload.value = payload
+    remoteBanks.value = summarizeBanks(payload)
+    selectedRemoteIds.value = remoteBanks.value.map((b) => b.id)
+    remoteDialog.value = true
+  } catch (e) {
+    console.error('[sync] 读取云端失败', e)
+    ElMessage.error('读取云端失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    syncing.value = ''
+  }
+}
+
+async function confirmRemoteImport() {
+  const payload = remotePayload.value
+  if (!payload) return
+  const ids = selectedRemoteIds.value
+  if (!ids.length) {
+    ElMessage.warning('请至少勾选一个题库')
     return
   }
 
-  syncing.value = 'down'
+  importingRemote.value = true
   try {
-    const done = await pullFromCloud(code)
+    const done = await importSelectedBanks(payload, ids)
     await load()
     lastSync.value = loadLastSync()
-    ElMessage.success(`已下载：${done.questions} 题、${done.images} 张图、${done.records} 条记录`)
+    remoteDialog.value = false
+    ElMessage.success(
+      `已导入 ${done.bankCount} 个题库：${done.questions} 题、${done.images} 张图、${done.records} 条记录`,
+    )
   } catch (e) {
-    console.error('[sync] 下载失败', e)
-    ElMessage.error('下载失败：' + (e instanceof Error ? e.message : String(e)))
+    console.error('[sync] 导入失败', e)
+    ElMessage.error('导入失败：' + (e instanceof Error ? e.message : String(e)))
   } finally {
-    syncing.value = ''
+    importingRemote.value = false
   }
 }
 </script>
@@ -286,8 +321,8 @@ async function pullFromCloudAction() {
             <div>
               <div class="title">多设备同步</div>
               <div class="desc">
-                生成一个同步码，在另一台设备的「备份」页输入同一个码，就能把题库、图片和答题记录同步过去。
-                每次同步都是整份覆盖，后上传的会盖掉之前的。
+                一个同步码对应<b>全部题库</b>（题目、图片、答题记录一起同步）。上传会整份覆盖云端；
+                下载时会先列出云端的题库，你可以勾选要导入哪几个。
               </div>
             </div>
           </div>
@@ -349,6 +384,37 @@ async function pullFromCloudAction() {
         <div class="qr-code">{{ syncCode }}</div>
         <div class="qr-tip">用手机相机扫一下，会自动打开本页并填好同步码，再点「从云端下载」即可</div>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="remoteDialog" title="选择要导入的题库" width="min(560px, 92vw)">
+      <div class="remote-hint">
+        云端共有 {{ remoteBanks.length }} 个题库，勾选要导入到本机的（已存在的同名/同来源题库会被覆盖，本地其它题库保留）：
+      </div>
+      <el-checkbox-group v-model="selectedRemoteIds" class="remote-list">
+        <el-checkbox v-for="b in remoteBanks" :key="b.id" :value="b.id" class="remote-item">
+          <div class="remote-item-main">
+            <div class="remote-item-name">
+              {{ b.name }}
+              <el-tag v-if="b.active" size="small" type="success">云端当前题库</el-tag>
+            </div>
+            <div class="remote-item-meta">
+              {{ b.questionCount }} 题 · {{ b.imageCount }} 图 · {{ b.recordCount }} 条记录 ·
+              {{ fmtRemoteTime(b.updatedAt) }}
+            </div>
+          </div>
+        </el-checkbox>
+      </el-checkbox-group>
+      <template #footer>
+        <el-button @click="remoteDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="importingRemote"
+          :disabled="!selectedRemoteIds.length"
+          @click="confirmRemoteImport"
+        >
+          导入所选（{{ selectedRemoteIds.length }}）
+        </el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -526,5 +592,60 @@ h2 {
   line-height: 1.6;
   color: #909399;
   text-align: center;
+}
+
+/* 云端题库选择 */
+.remote-hint {
+  font-size: 13px;
+  color: #606266;
+  line-height: 1.7;
+  margin-bottom: 10px;
+}
+
+.remote-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.remote-item {
+  width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.remote-item :deep(.el-checkbox__label) {
+  white-space: normal;
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-item-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.remote-item-meta {
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
 }
 </style>

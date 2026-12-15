@@ -188,3 +188,111 @@ export async function renameBank(id: string, name: string): Promise<void> {
   if (!trimmed) throw new Error('题库名称不能为空')
   await db.banks.put({ ...meta, name: trimmed, updatedAt: Date.now() })
 }
+
+/* ---------------- 整库导出 / 导入（云同步用） ---------------- */
+
+export interface BankFull {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  questions: Question[]
+  images: StoredImage[]
+  records: AnswerRecord[]
+}
+
+/** 导出所有题库（当前题库取工作区，其余取快照） */
+export async function exportAllBanks(): Promise<BankFull[]> {
+  const activeId = getActiveBankId()
+  const metas = await db.banks.toArray()
+  const working = await readWorking()
+  const out: BankFull[] = []
+
+  const activeMeta = metas.find((b) => b.id === activeId)
+  if (activeMeta) {
+    out.push({
+      id: activeMeta.id,
+      name: activeMeta.name,
+      createdAt: activeMeta.createdAt,
+      updatedAt: activeMeta.updatedAt,
+      ...working,
+    })
+  }
+
+  for (const m of metas) {
+    if (m.id === activeId) continue
+    const data = await db.bankData.get(m.id)
+    out.push({
+      id: m.id,
+      name: m.name,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      questions: data?.questions ?? [],
+      images: data?.images ?? [],
+      records: data?.records ?? [],
+    })
+  }
+  return out
+}
+
+/**
+ * 合并导入若干题库（云端选中的那些）：
+ * - 同 id 的本地题库被覆盖（包括当前题库，覆盖后会重新加载）
+ * - 本地独有的题库保留
+ * - remoteActiveId 在导入列表中时，自动切换到它
+ */
+export async function importBanks(
+  incoming: BankFull[],
+  remoteActiveId?: string,
+): Promise<{ ids: string[]; activeId: string }> {
+  if (!incoming.length) return { ids: [], activeId: getActiveBankId() }
+
+  await stashActive()
+  const currentActive = getActiveBankId()
+
+  await db.transaction('rw', db.banks, db.bankData, async () => {
+    for (const b of incoming) {
+      const meta: BankMeta = {
+        id: b.id,
+        name: b.name,
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt || Date.now(),
+        questionCount: b.questions.length,
+        imageCount: b.images.length,
+        recordCount: b.records.length,
+      }
+      await db.banks.put(meta)
+      await db.bankData.put({
+        id: b.id,
+        questions: b.questions,
+        images: b.images,
+        records: b.records,
+      })
+    }
+  })
+
+  const ids = incoming.map((b) => b.id)
+
+  // 当前题库被覆盖：重新从快照加载最新内容到工作区
+  if (ids.includes(currentActive)) {
+    const data = await db.bankData.get(currentActive)
+    if (data) {
+      await db.transaction('rw', db.questions, db.images, db.records, db.bankData, async () => {
+        await db.questions.clear()
+        await db.images.clear()
+        await db.records.clear()
+        if (data.questions.length) await db.questions.bulkPut(data.questions)
+        if (data.images.length) await db.images.bulkPut(data.images)
+        if (data.records.length) await db.records.bulkPut(data.records)
+        await db.bankData.delete(currentActive)
+      })
+    }
+  }
+
+  const targetActive = remoteActiveId && ids.includes(remoteActiveId) ? remoteActiveId : currentActive
+  if (targetActive !== currentActive) {
+    await switchBank(targetActive)
+  }
+
+  return { ids, activeId: getActiveBankId() }
+}
