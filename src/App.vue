@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { ensureDefaultBank } from '@/utils/banks'
+
+onMounted(() => {
+  // 升级后第一次打开：把现有题库登记为默认题库；并校正当前题库 id
+  ensureDefaultBank().catch((e) => console.error('[banks] 初始化失败', e))
+})
 
 const route = useRoute()
 const active = computed(() => route.path)

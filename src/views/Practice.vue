@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { db, type Question, type QuestionType } from '@/db'
+import { getActiveBankId } from '@/utils/banks'
 import QuestionCard from '@/components/QuestionCard.vue'
 
 const router = useRouter()
@@ -37,7 +38,10 @@ interface PracticeSession {
   updatedAt: number
 }
 
-const SESSION_KEY = 'quiz-practice-session'
+// 断点续做按题库隔离：每个题库有各自的「上次练到哪」
+function sessionKey(): string {
+  return `quiz-practice-session:${getActiveBankId()}`
+}
 const savedSession = ref<PracticeSession | null>(null)
 const startedAt = ref(0)
 
@@ -49,7 +53,7 @@ const savedAccuracy = computed(() => {
 
 function readSession(): PracticeSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY)
+    const raw = localStorage.getItem(sessionKey())
     if (!raw) return null
     const s = JSON.parse(raw) as PracticeSession
     if (!s || !Array.isArray(s.ids) || !s.ids.length) return null
@@ -70,12 +74,12 @@ function persistSession(nextIndex: number) {
     startedAt: startedAt.value || Date.now(),
     updatedAt: Date.now(),
   }
-  localStorage.setItem(SESSION_KEY, JSON.stringify(s))
+  localStorage.setItem(sessionKey(), JSON.stringify(s))
   savedSession.value = s
 }
 
 function clearSession() {
-  localStorage.removeItem(SESSION_KEY)
+  localStorage.removeItem(sessionKey())
   savedSession.value = null
 }
 

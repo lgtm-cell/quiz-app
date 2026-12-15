@@ -2,10 +2,19 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
-import { checkDb, db, type DbStatus } from '@/db'
+import { checkDb, db, type BankMeta, type DbStatus } from '@/db'
 import { formatBytes } from '@/utils/image'
 import { parseBank, type ParsedBank, type ParseProgress } from '@/utils/import'
 import { useIsMobile } from '@/composables/useIsMobile'
+import {
+  addBankFromImport,
+  deleteBank as deleteBankApi,
+  ensureDefaultBank,
+  getActiveBankId,
+  listBanks,
+  renameBank as renameBankApi,
+  switchBank,
+} from '@/utils/banks'
 
 const isMobile = useIsMobile()
 
@@ -37,7 +46,30 @@ async function refreshDbStatus() {
   }
 }
 
-onMounted(refreshDbStatus)
+/* ---------------- 多题库 ---------------- */
+
+const banks = ref<BankMeta[]>([])
+const activeBankId = ref(getActiveBankId())
+const bankBusy = ref('')
+
+async function loadBanks() {
+  try {
+    banks.value = await listBanks()
+    activeBankId.value = getActiveBankId()
+  } catch (e) {
+    console.error('[banks] 读取失败', e)
+    banks.value = []
+  }
+}
+
+onMounted(async () => {
+  try {
+    await ensureDefaultBank()
+  } catch (e) {
+    console.error('[banks] 初始化失败', e)
+  }
+  await Promise.all([refreshDbStatus(), loadBanks()])
+})
 
 onBeforeUnmount(() => {
   for (const url of imageUrls.value.values()) URL.revokeObjectURL(url)
@@ -109,22 +141,18 @@ async function confirmImport() {
     const existing = await db.questions.count()
     if (existing > 0) {
       await ElMessageBox.confirm(
-        `本地已有 ${existing} 道题，导入会先清空 questions / images 表再写入，确定继续？`,
-        '确认覆盖',
-        { type: 'warning', confirmButtonText: '清空并导入', cancelButtonText: '取消' },
+        `当前题库已有 ${existing} 道题。导入会新建一个题库并切换过去，旧题库会保留，可随时在题库列表里切回。`,
+        '导入为新题库',
+        { type: 'info', confirmButtonText: '导入并切换', cancelButtonText: '取消' },
       )
     }
 
-    await db.transaction('rw', db.questions, db.images, async () => {
-      await db.questions.clear()
-      await db.images.clear()
-      if (parsed.images.length) await db.images.bulkPut(parsed.images)
-      await db.questions.bulkPut(parsed.questions)
-    })
+    const baseName = fileName.value.replace(/\.zip$/i, '').trim() || '导入题库'
+    const meta = await addBankFromImport(baseName, parsed.questions, parsed.images)
 
     importedCount.value = parsed.questions.length
-    await refreshDbStatus()
-    ElMessage.success(`导入成功：${parsed.questions.length} 题、${parsed.images.length} 张图`)
+    await Promise.all([refreshDbStatus(), loadBanks()])
+    ElMessage.success(`已导入为题库「${meta.name}」：${parsed.questions.length} 题、${parsed.images.length} 张图`)
   } catch (e) {
     // 用户点了取消也会走到这里
     if (e !== 'cancel' && e !== 'close') {
@@ -136,6 +164,80 @@ async function confirmImport() {
   }
 }
 
+function fmtBankTime(ts: number): string {
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+async function switchToBank(b: BankMeta) {
+  if (b.id === activeBankId.value || bankBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      `切换到「${b.name}」？当前题库的答题进度与记录会自动保存，然后加载该题库的题目、图片和记录。`,
+      '切换题库',
+      { type: 'info', confirmButtonText: '切换', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  bankBusy.value = `switch:${b.id}`
+  try {
+    await switchBank(b.id)
+    await Promise.all([loadBanks(), refreshDbStatus()])
+    ElMessage.success(`已切换到「${b.name}」`)
+  } catch (e) {
+    console.error('[banks] 切换失败', e)
+    ElMessage.error('切换失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    bankBusy.value = ''
+  }
+}
+
+async function renameBankAction(b: BankMeta) {
+  let name = ''
+  try {
+    const res = await ElMessageBox.prompt('输入新的题库名称', '重命名题库', {
+      inputValue: b.name,
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValidator: (v: string) => (v && v.trim() ? true : '名称不能为空'),
+    })
+    name = res.value
+  } catch {
+    return
+  }
+  try {
+    await renameBankApi(b.id, name)
+    await loadBanks()
+    ElMessage.success('已重命名')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : String(e))
+  }
+}
+
+async function removeBankAction(b: BankMeta) {
+  try {
+    await ElMessageBox.confirm(
+      `删除题库「${b.name}」？其中的题目、图片和答题记录都会一起删除，不可恢复。`,
+      '删除题库',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  bankBusy.value = `delete:${b.id}`
+  try {
+    await deleteBankApi(b.id)
+    await loadBanks()
+    ElMessage.success('已删除')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : String(e))
+  } finally {
+    bankBusy.value = ''
+  }
+}
+
 function imageUrl(key: string): string | undefined {
   return imageUrls.value.get(key)
 }
@@ -143,6 +245,58 @@ function imageUrl(key: string): string | undefined {
 
 <template>
   <div class="page">
+    <el-card shadow="never" class="bank-card">
+      <template #header>
+        <div class="card-head">
+          <span class="bank-title">我的题库</span>
+          <el-tag v-if="banks.length" size="small" type="info">共 {{ banks.length }} 套</el-tag>
+        </div>
+      </template>
+
+      <div v-if="!banks.length" class="muted">还没有题库，导入一个 ZIP 开始吧</div>
+      <div v-else class="bank-list">
+        <div
+          v-for="b in banks"
+          :key="b.id"
+          class="bank-item"
+          :class="{ 'is-active': b.id === activeBankId }"
+        >
+          <div class="bank-main">
+            <div class="bank-name-row">
+              <span class="bank-name">{{ b.name }}</span>
+              <el-tag v-if="b.id === activeBankId" size="small" type="success">当前使用</el-tag>
+            </div>
+            <div class="bank-meta">
+              {{ b.questionCount }} 题 · {{ b.imageCount }} 图 · {{ b.recordCount }} 条记录
+              <span class="bank-time">{{ fmtBankTime(b.updatedAt) }} 更新</span>
+            </div>
+          </div>
+          <div class="bank-ops">
+            <el-button
+              v-if="b.id !== activeBankId"
+              size="small"
+              type="primary"
+              :loading="bankBusy === 'switch:' + b.id"
+              @click="switchToBank(b)"
+            >
+              切换
+            </el-button>
+            <el-button size="small" text @click="renameBankAction(b)">重命名</el-button>
+            <el-button
+              v-if="b.id !== activeBankId"
+              size="small"
+              text
+              type="danger"
+              :loading="bankBusy === 'delete:' + b.id"
+              @click="removeBankAction(b)"
+            >
+              删除
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </el-card>
+
     <el-card shadow="never">
       <template #header>
         <div class="card-head">
@@ -710,6 +864,90 @@ function imageUrl(key: string): string | undefined {
 
   .db-line {
     font-size: 11px;
+  }
+}
+
+/* ------- 多题库列表 ------- */
+.bank-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.bank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bank-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.bank-item.is-active {
+  border-color: #b3e19d;
+  background: #f6fcf1;
+}
+
+.bank-main {
+  min-width: 0;
+}
+
+.bank-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bank-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  word-break: break-all;
+}
+
+.bank-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.bank-time {
+  margin-left: 8px;
+  color: #c0c4cc;
+}
+
+.bank-ops {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+@media (max-width: 768px) {
+  .bank-item {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .bank-ops {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .bank-time {
+    display: block;
+    margin-left: 0;
+    margin-top: 2px;
   }
 }
 </style>

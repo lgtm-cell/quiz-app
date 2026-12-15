@@ -75,10 +75,33 @@ export interface StoredImage {
   createdAt: number
 }
 
+/** 题库元信息（多题库列表展示用，不含题目和图片本体） */
+export interface BankMeta {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  questionCount: number
+  imageCount: number
+  recordCount: number
+}
+
+/** 非当前题库的完整快照（当前题库的数据放在 questions / images / records 三张表里） */
+export interface BankData {
+  id: string
+  questions: Question[]
+  images: StoredImage[]
+  records: AnswerRecord[]
+}
+
 export class QuizDB extends Dexie {
   questions!: Table<Question, string>
   records!: Table<AnswerRecord, number>
   images!: Table<StoredImage, string>
+  /** 多题库：元信息（列表用，不含大字段） */
+  banks!: Table<BankMeta, string>
+  /** 多题库：非当前题库的完整快照 */
+  bankData!: Table<BankData, string>
 
   constructor() {
     super('quiz-app')
@@ -95,6 +118,15 @@ export class QuizDB extends Dexie {
       records: '++id, questionId, createdAt, isCorrect',
       // 主键 key；按导入时间查询
       images: 'key, createdAt',
+    })
+
+    this.version(3).stores({
+      questions: 'id, type, category, difficulty, createdAt',
+      records: '++id, questionId, createdAt, isCorrect',
+      images: 'key, createdAt',
+      // 多题库：banks 只存摘要，bankData 存非当前题库的完整数据
+      banks: 'id, updatedAt',
+      bankData: 'id',
     })
 
     this.on('ready', () => {
