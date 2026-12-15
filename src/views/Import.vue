@@ -256,13 +256,14 @@ function imageUrl(key: string): string | undefined {
       <div v-if="!banks.length" class="muted">还没有题库，导入一个 ZIP 开始吧</div>
       <div v-else class="bank-list">
         <div
-          v-for="b in banks"
+          v-for="(b, index) in banks"
           :key="b.id"
           class="bank-item"
           :class="{ 'is-active': b.id === activeBankId }"
         >
           <div class="bank-main">
             <div class="bank-name-row">
+              <span class="bank-index">{{ index + 1 }}</span>
               <span class="bank-name">{{ b.name }}</span>
               <el-tag v-if="b.id === activeBankId" size="small" type="success">当前使用</el-tag>
             </div>
@@ -905,6 +906,20 @@ function imageUrl(key: string): string | undefined {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.bank-index {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #ecf5ff;
+  color: #409eff;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .bank-name {
