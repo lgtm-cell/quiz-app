@@ -32,6 +32,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/Backup.vue'),
     meta: { title: '导出与备份' },
   },
+  {
+    path: '/prompt',
+    name: 'Prompt',
+    component: () => import('@/views/Prompt.vue'),
+    meta: { title: 'AI提示词' },
+  },
   { path: '/:pathMatch(.*)*', redirect: '/import' },
 ]
 

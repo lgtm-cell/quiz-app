@@ -17,6 +17,7 @@ const menu = [
   { path: '/wrongbook', title: '错题本', short: '错题' },
   { path: '/stats', title: '统计', short: '统计' },
   { path: '/backup', title: '备份', short: '备份' },
+  { path: '/prompt', title: 'AI提示词', short: 'AI' },
 ]
 </script>
 
