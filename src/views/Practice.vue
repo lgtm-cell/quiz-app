@@ -19,6 +19,16 @@ const answeredCount = ref(0)
 const correctCount = ref(0)
 const hasAnswered = ref(false)
 const saving = ref(false)
+
+/* 重答开关：开启后每题提交后可点「重答本题」 */
+const RETRY_KEY = 'quiz-practice-retry'
+const allowRetry = ref(localStorage.getItem(RETRY_KEY) === '1')
+function onRetryChange() {
+  localStorage.setItem(RETRY_KEY, allowRetry.value ? '1' : '0')
+}
+// 当前这道题刚写入的记录，重答时撤销
+let lastRecordId: number | undefined
+let lastCorrect = false
 /** 累计作答统计（来自 records 表） */
 const summary = ref({ total: 0, correct: 0 })
 const summaryAccuracy = computed(() =>
@@ -223,13 +233,15 @@ async function onAnswered(payload: { isCorrect: boolean; userAnswer: string }) {
   if (!q) return
   saving.value = true
   try {
-    await db.records.add({
+    const recordId = await db.records.add({
       questionId: q.id,
       questionType: q.type,
       userAnswer: payload.userAnswer,
       isCorrect: payload.isCorrect ? 1 : 0,
       createdAt: Date.now(),
     })
+    lastRecordId = recordId as number
+    lastCorrect = payload.isCorrect
     answeredCount.value += 1
     if (payload.isCorrect) correctCount.value += 1
     hasAnswered.value = true
@@ -243,6 +255,25 @@ async function onAnswered(payload: { isCorrect: boolean; userAnswer: string }) {
   } finally {
     saving.value = false
   }
+}
+
+/** 重答：撤销本题刚写入的记录与计数，题目回到未作答状态 */
+async function onRetry() {
+  if (lastRecordId !== undefined) {
+    try {
+      await db.records.delete(lastRecordId)
+    } catch (e) {
+      console.error('[practice] 撤销记录失败', e)
+    }
+  }
+  lastRecordId = undefined
+  answeredCount.value = Math.max(0, answeredCount.value - 1)
+  if (lastCorrect) correctCount.value = Math.max(0, correctCount.value - 1)
+  summary.value.total = Math.max(0, summary.value.total - 1)
+  if (lastCorrect) summary.value.correct = Math.max(0, summary.value.correct - 1)
+  lastCorrect = false
+  hasAnswered.value = false
+  persistSession(cursor.value)
 }
 
 function next() {
@@ -362,6 +393,12 @@ async function endRound() {
         </el-radio-group>
       </div>
 
+      <div class="mode-row retry-row">
+        <span class="mode-label">允许重答</span>
+        <el-switch v-model="allowRetry" @change="onRetryChange" />
+        <span class="retry-hint">开启后，每题提交后会出现「重答本题」，重答会撤销刚才的记录，不重复计数</span>
+      </div>
+
       <el-button
         class="start-btn"
         type="primary"
@@ -387,7 +424,9 @@ async function endRound() {
       <QuestionCard
         :key="`${current.id}-${cursor}`"
         :question="current"
+        :allow-retry="allowRetry"
         @answered="onAnswered"
+        @retry="onRetry"
       />
 
       <div class="actions">
@@ -496,6 +535,17 @@ async function endRound() {
   margin: -6px 0 18px;
   font-size: 13px;
   color: #606266;
+}
+
+.retry-row {
+  flex-wrap: wrap;
+  margin-top: -6px;
+}
+
+.retry-hint {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
 }
 
 /* 断点续做提示 */
