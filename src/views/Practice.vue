@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { db, type Question, type QuestionType } from '@/db'
 import { getActiveBankId } from '@/utils/banks'
 import QuestionCard from '@/components/QuestionCard.vue'
+import { useIsMobile } from '@/composables/useIsMobile'
 
+const isMobile = useIsMobile()
 const router = useRouter()
 
 const loading = ref(true)
@@ -20,20 +22,30 @@ const correctCount = ref(0)
 const hasAnswered = ref(false)
 const saving = ref(false)
 
-/* 重答开关：开启后每题提交后可点「重答本题」 */
-const RETRY_KEY = 'quiz-practice-retry'
-const allowRetry = ref(localStorage.getItem(RETRY_KEY) === '1')
-function onRetryChange() {
-  localStorage.setItem(RETRY_KEY, allowRetry.value ? '1' : '0')
-}
-// 当前这道题刚写入的记录，重答时撤销
-let lastRecordId: number | undefined
-let lastCorrect = false
 /** 累计作答统计（来自 records 表） */
 const summary = ref({ total: 0, correct: 0 })
 const summaryAccuracy = computed(() =>
   summary.value.total ? Math.round((summary.value.correct / summary.value.total) * 100) : 0,
 )
+
+/* ---------------- 草稿本 ---------------- */
+const scratchOpen = ref(false)
+// 打开本页时所属题库固定下来，避免中途 localStorage 变化导致草稿写到别的题库
+const scratchBankId = getActiveBankId()
+function scratchKey(): string {
+  return `quiz-scratch:${scratchBankId}`
+}
+const scratchText = ref(localStorage.getItem(scratchKey()) ?? '')
+watch(scratchText, (v) => {
+  try {
+    localStorage.setItem(scratchKey(), v)
+  } catch {
+    // 存储写满时忽略
+  }
+})
+function clearScratch() {
+  scratchText.value = ''
+}
 
 /* ---------------- 断点续做（本地保存练习进度） ---------------- */
 
@@ -233,15 +245,13 @@ async function onAnswered(payload: { isCorrect: boolean; userAnswer: string }) {
   if (!q) return
   saving.value = true
   try {
-    const recordId = await db.records.add({
+    await db.records.add({
       questionId: q.id,
       questionType: q.type,
       userAnswer: payload.userAnswer,
       isCorrect: payload.isCorrect ? 1 : 0,
       createdAt: Date.now(),
     })
-    lastRecordId = recordId as number
-    lastCorrect = payload.isCorrect
     answeredCount.value += 1
     if (payload.isCorrect) correctCount.value += 1
     hasAnswered.value = true
@@ -255,25 +265,6 @@ async function onAnswered(payload: { isCorrect: boolean; userAnswer: string }) {
   } finally {
     saving.value = false
   }
-}
-
-/** 重答：撤销本题刚写入的记录与计数，题目回到未作答状态 */
-async function onRetry() {
-  if (lastRecordId !== undefined) {
-    try {
-      await db.records.delete(lastRecordId)
-    } catch (e) {
-      console.error('[practice] 撤销记录失败', e)
-    }
-  }
-  lastRecordId = undefined
-  answeredCount.value = Math.max(0, answeredCount.value - 1)
-  if (lastCorrect) correctCount.value = Math.max(0, correctCount.value - 1)
-  summary.value.total = Math.max(0, summary.value.total - 1)
-  if (lastCorrect) summary.value.correct = Math.max(0, summary.value.correct - 1)
-  lastCorrect = false
-  hasAnswered.value = false
-  persistSession(cursor.value)
 }
 
 function next() {
@@ -393,12 +384,6 @@ async function endRound() {
         </el-radio-group>
       </div>
 
-      <div class="mode-row retry-row">
-        <span class="mode-label">允许重答</span>
-        <el-switch v-model="allowRetry" @change="onRetryChange" />
-        <span class="retry-hint">开启后，每题提交后会出现「重答本题」，重答会撤销刚才的记录，不重复计数</span>
-      </div>
-
       <el-button
         class="start-btn"
         type="primary"
@@ -424,9 +409,7 @@ async function endRound() {
       <QuestionCard
         :key="`${current.id}-${cursor}`"
         :question="current"
-        :allow-retry="allowRetry"
         @answered="onAnswered"
-        @retry="onRetry"
       />
 
       <div class="actions">
@@ -460,6 +443,43 @@ async function endRound() {
         <el-button type="primary" @click="backToIdle">返回</el-button>
       </el-empty>
     </el-card>
+
+    <!-- 草稿本 -->
+    <div class="scratch-fab" title="打开草稿本" @click="scratchOpen = true">
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.12 2.12 0 013 3L7 19l-4 1 1-4L16.5 3.5z" />
+      </svg>
+      <span>草稿本</span>
+    </div>
+
+    <el-drawer v-model="scratchOpen" title="草稿本" :size="isMobile ? '88%' : '420px'">
+      <div class="scratch-body">
+        <div class="scratch-tip">随手记思路、算式、关键词；自动保存在本机（按题库分开保存）</div>
+        <el-input
+          v-model="scratchText"
+          type="textarea"
+          :rows="14"
+          resize="none"
+          placeholder="在这里写点东西…"
+          class="scratch-input"
+        />
+        <div class="scratch-foot">
+          <span class="scratch-count">{{ scratchText.length }} 字 · 已自动保存</span>
+          <el-button size="small" :disabled="!scratchText" @click="clearScratch">清空</el-button>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -537,15 +557,73 @@ async function endRound() {
   color: #606266;
 }
 
-.retry-row {
-  flex-wrap: wrap;
-  margin-top: -6px;
+/* 草稿本 */
+.scratch-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border-radius: 22px;
+  background: #409eff;
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(64, 158, 255, 0.35);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s;
 }
 
-.retry-hint {
+.scratch-fab:hover {
+  background: #337ecc;
+}
+
+.scratch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+
+.scratch-tip {
   font-size: 12px;
   color: #909399;
   line-height: 1.6;
+}
+
+.scratch-input {
+  flex: 1;
+}
+
+.scratch-input :deep(.el-textarea__inner) {
+  height: 100%;
+  min-height: 220px;
+  font-size: 14px;
+  line-height: 1.7;
+  font-family: inherit;
+}
+
+.scratch-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.scratch-count {
+  font-size: 12px;
+  color: #909399;
+}
+
+@media (max-width: 768px) {
+  .scratch-fab {
+    right: 12px;
+    bottom: calc(62px + 14px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 12px;
+  }
 }
 
 /* 断点续做提示 */

@@ -4,10 +4,9 @@ import type { Question } from '@/db'
 import { db } from '@/db'
 import { expectedAnswerText, judgeAnswer, type JudgeResult } from '@/utils/judge'
 
-const props = defineProps<{ question: Question; allowRetry?: boolean }>()
+const props = defineProps<{ question: Question }>()
 const emit = defineEmits<{
   (e: 'answered', payload: { isCorrect: boolean; userAnswer: string }): void
-  (e: 'retry'): void
 }>()
 
 const q = computed(() => props.question)
@@ -77,19 +76,6 @@ function selfAssess(correct: boolean) {
   if (selfAssessed.value !== null) return
   selfAssessed.value = correct
   emitOnce(correct)
-}
-
-/** 重答：清空本题的作答与判分状态，回到初始界面（由父组件负责撤销刚才那条记录） */
-function retry() {
-  choice.value = ''
-  multi.value = []
-  fill.value = Array.from({ length: Math.max(1, q.value.answerKeys?.length ?? 0) }, () => '')
-  text.value = ''
-  submitted.value = false
-  result.value = null
-  selfAssessed.value = null
-  emitted.value = false
-  emit('retry')
 }
 
 function emitOnce(correct: boolean) {
@@ -209,10 +195,7 @@ onBeforeUnmount(() => {
       <el-button v-if="!submitted" type="primary" :disabled="!canSubmit" @click="submit">
         提交答案
       </el-button>
-      <div v-else class="footer-row">
-        <span v-if="q.type !== '简答'" class="done-tip">已提交，点击下方「下一题」继续</span>
-        <el-button v-if="allowRetry" size="small" text type="primary" @click="retry">重答本题</el-button>
-      </div>
+      <span v-else-if="q.type !== '简答'" class="done-tip">已提交，点击下方「下一题」继续</span>
     </div>
 
     <div v-if="submitted" class="result">
@@ -400,19 +383,6 @@ onBeforeUnmount(() => {
 
 .footer {
   margin-top: 16px;
-}
-
-.footer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-@media (max-width: 768px) {
-  .footer-row {
-    flex-wrap: wrap;
-  }
 }
 
 .done-tip {
