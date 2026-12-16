@@ -1,0 +1,1 @@
+import{E as e,M as t,T as n}from"./index-CIZl-HYj.js";function r(r=768){let i=t(!1),a=null,o=()=>{a&&(i.value=a.matches)};return e(()=>{a=window.matchMedia(`(max-width: ${r}px)`),o(),a.addEventListener(`change`,o)}),n(()=>{a?.removeEventListener(`change`,o)}),i}export{r as t};
